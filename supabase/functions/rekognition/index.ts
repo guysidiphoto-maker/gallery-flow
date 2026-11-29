@@ -121,16 +121,42 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 // Download image bytes via the service-role Supabase client. Bypasses RLS and
 // works regardless of bucket privacy - keeps the indexer working when the
 // gallery-images bucket flips private (Phase 4.5).
+/** AWS Rekognition rejects any Image.Bytes payload over 5 MB. Galleries
+ *  uploaded via the "originals only" flow have no downscaled web copy, so
+ *  storage_path points at the full-res original - which is frequently
+ *  over 5 MB and gets permanently rejected ("Member must have length less
+ *  than or equal to 5242880"), so those people never appear in face search.
+ *  We resize on download via Supabase Storage transforms: a 2000px-wide
+ *  JPEG is well under 5 MB and still carries plenty of face detail for
+ *  Rekognition. Uniform downscale also speeds up every index and cuts
+ *  egress - not just the oversized ones. */
+const INDEX_TRANSFORM_WIDTH = 2000
+const INDEX_TRANSFORM_QUALITY = 80
+
 async function downloadImageBytes(
   sb: SupabaseClient,
   bucket: string,
   path: string,
 ): Promise<Uint8Array> {
-  const { data, error } = await sb.storage.from(bucket).download(path)
-  if (error || !data) {
-    throw new Error(`Download image failed: ${error?.message ?? 'no data'}`)
+  // Prefer a resized copy so we never hand Rekognition an over-5 MB payload.
+  const { data, error } = await sb.storage.from(bucket).download(path, {
+    transform: {
+      width: INDEX_TRANSFORM_WIDTH,
+      resize: 'contain',
+      quality: INDEX_TRANSFORM_QUALITY,
+    },
+  })
+  if (!error && data) {
+    return new Uint8Array(await data.arrayBuffer())
   }
-  return new Uint8Array(await data.arrayBuffer())
+  // Transform can fail on non-transformable sources (unsupported format,
+  // transforms disabled). Fall back to the raw object; the caller's 5 MB
+  // rejection path still applies, but at least small originals index.
+  const raw = await sb.storage.from(bucket).download(path)
+  if (raw.error || !raw.data) {
+    throw new Error(`Download image failed: ${raw.error?.message ?? error?.message ?? 'no data'}`)
+  }
+  return new Uint8Array(await raw.data.arrayBuffer())
 }
 
 function serviceClient(): SupabaseClient {
