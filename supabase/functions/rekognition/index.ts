@@ -48,8 +48,15 @@ const SEARCH_CACHE_TTL_MS = 60 * 60 * 1000
  *  below the AWS default. */
 const SEARCH_FACE_MATCH_THRESHOLD = 70
 /** Max matches returned from the collection per selfie search.
- *  Passed to Rekognition as MaxFaces - default is 1, which is WAY too low. */
-const SEARCH_MAX_RESULTS = 100
+ *  Passed to Rekognition as MaxFaces - default is 1, which is WAY too low.
+ *  100 was too low too: a headshot guest can be in 150+ photos, and since
+ *  Rekognition orders by similarity (all ~100% for the same person) the cut
+ *  dropped arbitrary photos mid-series. AWS allows up to 4096; the call is
+ *  billed once regardless of MaxFaces. */
+const SEARCH_MAX_RESULTS = 1000
+/** Ids per PostgREST `in` filter when loading matched rows, to keep the
+ *  request URL short (1000 UUIDs in one URL would be ~37 KB). */
+const HYDRATE_CHUNK = 150
 /** Max faces indexed per photo. Event/crowd photos can legitimately contain
  *  40+ people; we want everyone to find themselves. Rekognition bills per
  *  image regardless of MaxFaces, so raising this is cost-neutral. */
@@ -697,12 +704,12 @@ async function actionSearch(req: Request): Promise<Response> {
   // blocks the public images SELECT, so the client cannot fetch these on its
   // own - we have to return them here. Service-role bypasses RLS.
   let images: Array<Record<string, unknown>> = []
-  if (imageIds.length > 0) {
+  for (let i = 0; i < imageIds.length; i += HYDRATE_CHUNK) {
     const { data: rows } = await sb
       .from('images')
       .select('id, filename, storage_path:web_preview_path, original_path, original_uploaded, thumbnail_path, is_top_pick, sort_order, section_id')
-      .in('id', imageIds)
-    images = rows ?? []
+      .in('id', imageIds.slice(i, i + HYDRATE_CHUNK))
+    images = images.concat(rows ?? [])
   }
 
   return json({ matches, images })
