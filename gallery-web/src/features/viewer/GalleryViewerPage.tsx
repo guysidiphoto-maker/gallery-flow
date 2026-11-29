@@ -89,7 +89,6 @@ export function GalleryViewerPage() {
         galleryId={gallery.id}
         galleryName={galleryTitle}
         onUnlock={handleUnlock}
-        requireToken={settings.signedGateOn}
         lang={lang}
         coverUrl={gateCoverBackgroundUrl(settings.rec, imgBucket)}
       />

@@ -2,6 +2,7 @@ import { Input } from '@/shared/ui'
 import { useEditor, useOpenGallery } from '../EditorContext'
 import { SettingsSection } from './SettingsSection'
 import { SettingsToggleRow } from './SettingsToggleRow'
+import { GalleryPasswordField } from './GalleryPasswordField'
 
 // Client-as-admin: the gallery opens with a "client or guest?" gate; the client
 // enters this code and can then hide photos from guests.
@@ -39,6 +40,9 @@ export function PrivacySection() {
           </div>
         </div>
       )}
+      <div className={enabled ? 'mt-3.5' : undefined}>
+        <GalleryPasswordField />
+      </div>
     </SettingsSection>
   )
 }
