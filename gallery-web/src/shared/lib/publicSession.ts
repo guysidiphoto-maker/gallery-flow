@@ -66,11 +66,12 @@ function clearCache(galleryId: string): void {
   try { sessionStorage.removeItem(STORAGE_KEY(galleryId)) } catch { /* ignore */ }
 }
 
+/** `force` fetches a session even when signed URLs are off (face search always needs one). */
 export async function ensurePublicSession(
   galleryId: string,
-  opts?: { turnstileToken?: string; bypassCache?: boolean },
+  opts?: { turnstileToken?: string; bypassCache?: boolean; force?: boolean },
 ): Promise<EnsureResult> {
-  if (!ENABLED) return { token: null }
+  if (!ENABLED && !opts?.force) return { token: null }
   if (!galleryId) return { token: null }
 
   const turnstileToken = opts?.turnstileToken ?? ''

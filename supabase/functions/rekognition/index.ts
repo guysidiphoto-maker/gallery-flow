@@ -32,11 +32,13 @@ const corsHeaders = {
 
 // --- Tuning -----------------------------------------------------------------
 
-// Rate limit is scoped per (gallery, ip): one IP-share-on-event-WiFi can
-// search at full quota in each gallery they visit, instead of having a
-// global 10/hour budget split across the whole product.
-const SEARCH_RATE_LIMIT_PER_HOUR = 500
+// Guests at one venue often share an IP, so the per-gallery limit stays generous.
+// What a legitimate guest never does is search many different galleries; that is
+// how someone would look for one person across every customer's events.
+const SEARCH_RATE_LIMIT_PER_HOUR = 300
 const SEARCH_RATE_WINDOW_MS = 60 * 60 * 1000
+const SEARCH_MAX_GALLERIES_PER_IP_PER_DAY = 5
+const SEARCH_GALLERY_WINDOW_MS = 24 * 60 * 60 * 1000
 const SEARCH_MAX_SELFIE_BYTES = 5 * 1024 * 1024
 // How long a cached selfie->matches result is reusable. Long enough to
 // cover a guest reloading and re-searching during the event, short enough
@@ -104,11 +106,13 @@ async function hashIp(ip: string): Promise<string> {
   return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('')
 }
 
+// Cloudflare sets cf-connecting-ip itself; the first x-forwarded-for entry can be
+// written by the caller, so it is the last resort.
 function getClientIp(req: Request): string {
   return (
-    req.headers.get('x-forwarded-for')?.split(',')[0].trim() ??
     req.headers.get('cf-connecting-ip') ??
     req.headers.get('x-real-ip') ??
+    req.headers.get('x-forwarded-for')?.split(',')[0].trim() ??
     '0.0.0.0'
   )
 }
@@ -404,9 +408,10 @@ async function runBatch(
 
 // --- Actions ----------------------------------------------------------------
 
+// Health check only: reaches AWS but never returns collection ids (they are gallery ids).
 async function actionPing(): Promise<Response> {
-  const result = await rekognition.send(new ListCollectionsCommand({}))
-  return json({ ok: true, region: AWS_REGION, collections: result.CollectionIds ?? [] })
+  const result = await rekognition.send(new ListCollectionsCommand({ MaxResults: 1 }))
+  return json({ ok: true, region: AWS_REGION, aws: Array.isArray(result.CollectionIds) })
 }
 
 async function actionIndexGallery(req: Request, body: { galleryId?: string }): Promise<Response> {
@@ -513,7 +518,9 @@ async function actionIndexBatch(req: Request, body: { galleryId?: string }): Pro
   if (gallery.face_index_status !== 'indexing') {
     return json({ ok: true, done: true, skipped: true })
   }
-  const collectionId = gallery.rekognition_collection_id ?? gallery.id
+  // A gallery's collection is always named after the gallery; the stored column is
+  // never trusted, so one gallery can't be pointed at another's faces.
+  const collectionId = gallery.id
   // @ts-ignore - EdgeRuntime is a global on Supabase Edge Runtime
   EdgeRuntime.waitUntil(
     runBatch(sb, gallery.id, collectionId).catch(async (err) => {
@@ -543,7 +550,7 @@ async function actionIndexKick(body: { galleryId?: string }): Promise<Response> 
   if (g.face_index_status !== 'indexing') return json({ ok: true, skipped: 'not_indexing' })
   const ageMs = g.face_indexed_at ? Date.now() - new Date(g.face_indexed_at).getTime() : Infinity
   if (ageMs < 75_000) return json({ ok: true, skipped: 'fresh' })
-  const collectionId = g.rekognition_collection_id ?? g.id
+  const collectionId = g.id
   // @ts-ignore - EdgeRuntime is a global on Supabase Edge Runtime
   EdgeRuntime.waitUntil(
     runBatch(sb, g.id, collectionId).catch(async (err) => {
@@ -560,7 +567,7 @@ async function actionDeleteCollection(req: Request, body: { galleryId?: string }
   const sb = serviceClient()
   const gallery = await loadOwnedGallery(sb, user.id, body.galleryId)
 
-  const collectionId = gallery.rekognition_collection_id ?? gallery.id
+  const collectionId = gallery.id
   try {
     await rekognition.send(new DeleteCollectionCommand({ CollectionId: collectionId }))
   } catch (err) {
@@ -583,12 +590,13 @@ async function actionDeleteImageFaces(
     .from('image_faces')
     .select('rekognition_face_id')
     .eq('image_id', body.imageId)
+    .eq('gallery_id', gallery.id)
 
   const faceIds = (faces ?? []).map(f => f.rekognition_face_id).filter(Boolean)
-  if (faceIds.length > 0 && gallery.rekognition_collection_id) {
+  if (faceIds.length > 0) {
     try {
       await rekognition.send(new DeleteFacesCommand({
-        CollectionId: gallery.rekognition_collection_id,
+        CollectionId: gallery.id,
         FaceIds: faceIds,
       }))
     } catch (err) {
@@ -611,6 +619,8 @@ async function actionSearch(req: Request): Promise<Response> {
   const unlockToken = typeof unlockTokenRaw === 'string' && unlockTokenRaw.length > 0
     ? unlockTokenRaw
     : null
+  const sessionTokenRaw = form.get('pvt')
+  const sessionToken = typeof sessionTokenRaw === 'string' ? sessionTokenRaw : ''
   if (typeof galleryId !== 'string') throw new Error('galleryId required')
   if (!(selfie instanceof File)) throw new Error('selfie file required')
   if (selfie.size > SEARCH_MAX_SELFIE_BYTES) {
@@ -621,11 +631,19 @@ async function actionSearch(req: Request): Promise<Response> {
 
   const { data: gallery } = await sb
     .from('galleries')
-    .select('id, status, face_index_status, face_indexed_count, rekognition_collection_id')
+    .select('id, status, face_index_status, face_indexed_count')
     .eq('id', galleryId)
     .maybeSingle()
   if (!gallery) return json({ error: 'Gallery not found' }, 404)
   if (gallery.status !== 'live') return json({ error: 'Gallery not live' }, 404)
+
+  // Searches need the viewer session the gallery page gets from /api/gallery-access,
+  // which carries that endpoint's per-IP limits and bot check.
+  const { data: sessionOk } = await sb.rpc('verify_public_gallery_session', {
+    p_token: sessionToken,
+    p_gallery_id: gallery.id,
+  })
+  if (!sessionOk) return json({ error: 'session_required' }, 401)
 
   // Server-side gate enforcement. gallery_token_is_valid passes through any
   // gallery that has not opted into the signed gate (legacy behaviour) and
@@ -645,7 +663,7 @@ async function actionSearch(req: Request): Promise<Response> {
   const isReady =
     gallery.face_index_status === 'done' ||
     (gallery.face_index_status === 'indexing' && (gallery.face_indexed_count ?? 0) > 0)
-  if (!isReady || !gallery.rekognition_collection_id) {
+  if (!isReady) {
     return json({ error: 'Face search not available for this gallery' }, 404)
   }
 
@@ -683,10 +701,21 @@ async function actionSearch(req: Request): Promise<Response> {
     if ((recent ?? 0) >= SEARCH_RATE_LIMIT_PER_HOUR) {
       return json({ error: 'Too many searches. Try again later.' }, 429)
     }
+    const { data: otherGalleries } = await sb
+      .from('rekognition_search_log')
+      .select('gallery_id')
+      .eq('ip_hash', ipHash)
+      .neq('gallery_id', gallery.id)
+      .gte('created_at', new Date(Date.now() - SEARCH_GALLERY_WINDOW_MS).toISOString())
+      .limit(1000)
+    const distinctOthers = new Set((otherGalleries ?? []).map(r => r.gallery_id)).size
+    if (distinctOthers >= SEARCH_MAX_GALLERIES_PER_IP_PER_DAY) {
+      return json({ error: 'Too many searches. Try again later.' }, 429)
+    }
 
     try {
       const result = await rekognition.send(new SearchFacesByImageCommand({
-        CollectionId: gallery.rekognition_collection_id,
+        CollectionId: gallery.id,
         Image: { Bytes: bytes },
         FaceMatchThreshold: SEARCH_FACE_MATCH_THRESHOLD,
         MaxFaces: SEARCH_MAX_RESULTS,
@@ -734,6 +763,7 @@ async function actionSearch(req: Request): Promise<Response> {
     const { data: rows } = await sb
       .from('images')
       .select('id, filename, storage_path:web_preview_path, original_path, original_uploaded, thumbnail_path, is_top_pick, sort_order, section_id')
+      .eq('gallery_id', gallery.id)
       .in('id', imageIds.slice(i, i + HYDRATE_CHUNK))
     images = images.concat(rows ?? [])
   }
