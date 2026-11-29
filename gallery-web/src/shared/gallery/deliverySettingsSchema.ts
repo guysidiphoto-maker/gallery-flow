@@ -90,6 +90,7 @@ const RULES: Record<string, FieldRule> = {
   coverImageId:         maxLength('cover id', 64),
   coverCrop:            coverCrop('coverCrop'),
   coverEnabled:         boolean('הצגת תמונת שער'),
+  listInSitemap:        boolean('הצגה במנועי חיפוש'),
   coverSource:          oneOf('מקור תמונת שער', ['none', 'gallery_asset', 'custom_upload'] as const),
 
   // Access

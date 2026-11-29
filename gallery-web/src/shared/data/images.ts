@@ -42,44 +42,9 @@ export async function fetchAllGalleryImages<T = Record<string, unknown>>(
   })
 }
 
-/** `{ id, width, height }` for every image of a gallery. */
-export async function listImageDimensions(galleryId: string) {
-  return supabase
-    .from('images')
-    .select('id, width, height')
-    .eq('gallery_id', galleryId)
-}
 
-/** The gallery's first image by sort order (or null), with the given `columns`. */
-export async function getFirstImage<Columns extends string>(galleryId: string, columns: Columns) {
-  return supabase
-    .from('images')
-    .select(columns)
-    .eq('gallery_id', galleryId)
-    .order('sort_order', { ascending: true })
-    .limit(1)
-    .maybeSingle()
-}
 
-/** Up to 200 images flagged `is_top_pick` across the given galleries. */
-export async function listTopPicks(galleryIds: string[]) {
-  return supabase
-    .from('images')
-    .select('id, gallery_id, filename, storage_path:web_preview_path, thumbnail_path')
-    .in('gallery_id', galleryIds)
-    .eq('is_top_pick', true)
-    .order('sort_order', { ascending: true })
-    .limit(200)
-}
 
-/** Specific images by id, in display order (`storage_path` is aliased from `web_preview_path`). */
-export async function listImagesByIds(imageIds: string[]) {
-  return supabase
-    .from('images')
-    .select('id, gallery_id, filename, storage_path:web_preview_path, thumbnail_path')
-    .in('id', imageIds)
-    .order('sort_order', { ascending: true })
-}
 
 // ── Owner writes (RLS: only rows in the signed-in owner's galleries match) ──
 

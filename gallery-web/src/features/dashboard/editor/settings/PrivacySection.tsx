@@ -39,6 +39,15 @@ export function PrivacySection() {
           </div>
         </div>
       )}
+      <div className="mt-3.5 border-t border-line">
+        <SettingsToggleRow
+          label="הצגה במנועי חיפוש"
+          desc="כשמופעל, הגלריה מופיעה במפת האתר ויכולה להופיע בגוגל. כבוי: רק מי שיש לו את הקישור רואה אותה."
+          on={Boolean(ds.listInSitemap)}
+          onChange={() => updateGallerySetting('listInSitemap', !ds.listInSitemap)}
+          last
+        />
+      </div>
     </SettingsSection>
   )
 }

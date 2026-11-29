@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react'
 import { storageUrl } from '@/shared/lib/supabase'
-import { listLiveGalleriesForClient } from '@/shared/data/galleries'
-import { getFirstImage } from '@/shared/data/images'
-import { clientHasLegacyPin } from '@/shared/data/clientPortal'
+import { clientHasLegacyPin, listClientGalleries } from '@/shared/data/clientPortal'
 
 export interface PortalGalleryRow {
   id: string; name: string; client_name: string | null; image_count: number
@@ -25,16 +23,13 @@ export function usePortalGalleries(clientId: string, resolveErr: string | null) 
     }
     load()
     async function load() {
-      const { data, error: e } = await listLiveGalleriesForClient(clientId)
-      if (e || !data?.length) { setError(e ? 'Could not load' : 'No galleries found'); setLoading(false); return }
-      setGalleries(data)
+      const { data, error: e } = await listClientGalleries(clientId)
+      const rows = (data ?? []) as Array<PortalGalleryRow & { cover_path: string | null }>
+      if (e || !rows.length) { setError(e ? 'Could not load' : 'No galleries found'); setLoading(false); return }
+      setGalleries(rows)
       setHasPin(await clientHasLegacyPin(clientId))
-      const coverRes = await Promise.all(data.map(async g => {
-        const { data: img } = await getFirstImage(g.id, 'thumbnail_path, web_preview_path')
-        return { id: g.id, url: img ? storageUrl('gallery-images', img.thumbnail_path || img.web_preview_path) : null }
-      }))
       const cm = new Map<string, string>()
-      coverRes.forEach(c => { if (c.url) cm.set(c.id, c.url) })
+      rows.forEach(g => { if (g.cover_path) cm.set(g.id, storageUrl('gallery-images', g.cover_path)) })
       setCovers(cm)
       setLoading(false)
     }
