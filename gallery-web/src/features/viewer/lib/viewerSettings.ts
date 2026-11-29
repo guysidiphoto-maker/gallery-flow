@@ -71,6 +71,8 @@ export function resolveViewerSettings(gallery: Gallery | null) {
     // 'high' is the ~2048px web derivative; only an explicit 'original' serves originals.
     downloadQuality: s(raw, 'downloadQuality', 'high'),
     downloadsEnabled: raw.downloadsEnabled !== undefined ? raw.downloadsEnabled : rec.allowDownloads !== false,
+    // "Download all" follows the gallery's bulk-download setting; single photos don't.
+    bulkDownloadEnabled: raw.bulkDownloadEnabled !== false,
     trackDownloads: rec.trackDownloads === true,
     faceSearchAvailable,
     facePrivacyMode,

@@ -4,7 +4,7 @@ import { ToolbarButton } from './ToolbarButton'
 
 /** Section-nav actions: face search, face-filter reset, select mode and batch downloads. */
 export function GalleryToolbar({
-  txt, isMobile, faceSearchAvailable, downloadsEnabled, hasFaceMatches, faceFilterActive,
+  txt, isMobile, faceSearchAvailable, downloadsEnabled, bulkDownloadEnabled = true, hasFaceMatches, faceFilterActive,
   selectMode, selectedCount, dlProgress,
   onFindMyPhotos, onShowAll, onToggleSelect, onDownloadSelected, onDownloadAll, onCancelSelect,
 }: {
@@ -12,6 +12,7 @@ export function GalleryToolbar({
   isMobile: boolean
   faceSearchAvailable: boolean
   downloadsEnabled: boolean
+  bulkDownloadEnabled?: boolean
   hasFaceMatches: boolean
   faceFilterActive: boolean
   selectMode: boolean
@@ -55,7 +56,7 @@ export function GalleryToolbar({
           {isMobile ? txt.save : txt.download} {selectedCount}
         </ToolbarButton>
       )}
-      {downloadsEnabled && !selectMode && (
+      {downloadsEnabled && bulkDownloadEnabled && !selectMode && (
         <ToolbarButton onClick={onDownloadAll} disabled={!!dlProgress}>
           <DownloadIcon size={13} strokeWidth={2.2} />
           {dlProgress || (isMobile ? txt.saveAll : txt.downloadAll)}

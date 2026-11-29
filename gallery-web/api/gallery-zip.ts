@@ -29,10 +29,8 @@ interface ZipBody {
    *  for password galleries; no-op for non-password galleries. */
   unlockToken?: string
   filenameStem?: string
-  /** 'web' (default) | 'original'. Both serve original_path, falling back per row
-   *  to web_preview_path when original_uploaded is false: web_preview_path is a
-   *  2048px display copy, not a delivery quality. */
-  quality?: 'web' | 'original'
+  /** Lets the client include photos they hid; checked server-side. */
+  clientCode?: string
 }
 
 async function handler(req: VercelRequest, res: VercelResponse) {
@@ -90,14 +88,40 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     res.status(401).json({ ok: false, error: 'unlock_required' }); return
   }
 
+  // The gallery's own settings decide what may be zipped, not the request.
+  const { data: gallery } = await supabase
+    .from('galleries').select('delivery_settings').eq('id', galleryId).maybeSingle()
+  const ds = (gallery?.delivery_settings ?? {}) as Record<string, unknown>
+  if (ds.downloadsEnabled === false) {
+    res.status(403).json({ ok: false, error: 'downloads_disabled' }); return
+  }
+  if (ds.watermarkEnabled === true) {
+    // Watermarked files are made one by one by /api/watermark; the viewer falls back to that.
+    res.status(409).json({ ok: false, error: 'watermark_required' }); return
+  }
+  const deliversOriginals = ds.downloadQuality === 'original'
+
   // Verify all requested images belong to the gallery, fetch their paths.
   const { data: rows, error: rowsErr } = await supabase
     .from('images')
-    .select('id, filename, original_path, original_uploaded, web_preview_path:storage_path, thumbnail_path')
+    .select('id, filename, original_path, original_uploaded, web_preview_path, thumbnail_path')
     .eq('gallery_id', galleryId)
     .in('id', imageIds)
   if (rowsErr) {
-    res.status(500).json({ ok: false, error: 'db_query_failed', detail: rowsErr.message.slice(0, 200) }); return
+    console.error('[gallery-zip] db_query_failed', rowsErr.message)
+    res.status(500).json({ ok: false, error: 'db_query_failed' }); return
+  }
+
+  // Photos the client hid go only to the client (valid code).
+  const clientCode = String(body.clientCode ?? '').trim()
+  const { data: codeOk } = clientCode
+    ? await supabase.rpc('_gallery_client_code_ok', { p_gallery_id: galleryId, p_code: clientCode })
+    : { data: false }
+  let hiddenIds = new Set<string>()
+  if (codeOk !== true) {
+    const { data: hidden } = await supabase
+      .from('gallery_hidden_images').select('image_id').eq('gallery_id', galleryId)
+    hiddenIds = new Set((hidden ?? []).map(h => h.image_id as string))
   }
   type Row = {
     id: string
@@ -107,7 +131,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     web_preview_path: string
     thumbnail_path: string | null
   }
-  const allRows = (rows ?? []) as unknown as Row[]
+  const allRows = ((rows ?? []) as unknown as Row[]).filter(r => !hiddenIds.has(r.id))
   if (allRows.length === 0) {
     res.status(404).json({ ok: false, error: 'no_matching_images' }); return
   }
@@ -144,7 +168,8 @@ async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const downloadOne = async (row: Row) => {
-    const path = row.original_uploaded && row.original_path
+    // 'web'/'high' quality delivers the 2048px web copy; originals only when the gallery delivers them.
+    const path = deliversOriginals && row.original_uploaded && row.original_path
       ? row.original_path
       : row.web_preview_path
     if (!path) return
