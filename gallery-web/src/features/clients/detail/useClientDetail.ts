@@ -119,21 +119,15 @@ export function useClientDetail(clientId: string, showToast: (t: ToastInput) => 
   const doReset = async (membershipId: string, email: string) => {
     const ok = await confirm({
       title: 'איפוס סיסמה',
-      body: `ייווצר קישור לאיפוס סיסמה עבור ${email}. תצטרך לשלוח אותו בעצמך (לא נשלח אימייל). להמשיך?`,
-      confirmLabel: 'צור קישור', cancelLabel: 'חזרה',
+      body: `יישלח אימייל עם קישור לאיפוס סיסמה אל ${email}. להמשיך?`,
+      confirmLabel: 'שליחת אימייל', cancelLabel: 'חזרה',
     })
     if (!ok) return
     setBusyId(membershipId)
     const res = await sendPasswordReset(membershipId)
     setBusyId(null)
     if (!res.ok) { showToast({ kind: 'error', text: errorText(res.error) }); return }
-    if (!res.reset_link) { showToast({ kind: 'error', text: 'לא הוחזר קישור איפוס.' }); return }
-    setLinkResult({
-      title: 'קישור לאיפוס סיסמה',
-      note: `העתק ושלח ל־${email} בעצמך. הקישור מוביל לעמוד הגדרת סיסמה של Supabase.`,
-      link: res.reset_link,
-    })
-    showToast({ kind: 'success', text: 'נוצר קישור איפוס.' })
+    showToast({ kind: 'success', text: `נשלח אימייל לאיפוס סיסמה אל ${email}.` })
   }
 
   return {
