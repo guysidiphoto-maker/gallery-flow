@@ -631,7 +631,7 @@ async function actionSearch(req: Request): Promise<Response> {
 
   const { data: gallery } = await sb
     .from('galleries')
-    .select('id, status, face_index_status, face_indexed_count')
+    .select('id, status, face_index_status, face_indexed_count, delivery_settings')
     .eq('id', galleryId)
     .maybeSingle()
   if (!gallery) return json({ error: 'Gallery not found' }, 404)
@@ -767,6 +767,11 @@ async function actionSearch(req: Request): Promise<Response> {
       .in('id', imageIds.slice(i, i + HYDRATE_CHUNK))
     images = images.concat(rows ?? [])
   }
+
+  // Same rule as the gallery's image list: the original's path only when the gallery delivers originals.
+  const ds = (gallery.delivery_settings ?? {}) as Record<string, unknown>
+  const deliversOriginals = ds.downloadsEnabled !== false && ds.downloadQuality === 'original'
+  if (!deliversOriginals) images = images.map(({ original_path: _omit, ...rest }) => rest)
 
   return json({ matches, images })
 }
