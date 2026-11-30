@@ -102,9 +102,10 @@ ok('rollback is a single transaction', /BEGIN;[\s\S]*COMMIT;/.test(rb))
 
 // ── frontend contract ──────────────────────────────────────────────────────
 ok('viewer skips the bulk image fetch in private mode', /const skipImages = isPrivateFace\(g\)/.test(viewerData))
-ok('vendor portal prefers get_vendor_images, falls back to legacy reads',
+ok('vendor portal reads only through the code-checked RPCs',
   /rpc\('get_vendor_images', \{ p_code: code \}\)/.test(vendorData)
-    && /getVendorImages\(code\)/.test(vendorHook) && /listVendorImageTags\(v\.id\)/.test(vendorHook))
+    && /getVendorImages\(code\)/.test(vendorHook) && /getVendorGalleries\(code\)/.test(vendorHook)
+    && !/from\('image_vendor_tags'\)/.test(vendorData))
 
 console.log(`\n${pass} passed, ${fail} failed`)
 if (fail > 0) process.exit(1)
