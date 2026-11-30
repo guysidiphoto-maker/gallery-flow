@@ -607,6 +607,43 @@ async function actionDeleteImageFaces(
   return json({ ok: true, deletedFaces: faceIds.length })
 }
 
+// Internal: carries out queued face-data deletions for /api/process-cleanup.
+// Authenticated by the service-role key in x-internal-secret. A collection or face
+// that is already gone counts as done.
+type CleanupItem = { id: number; collectionId?: string | null; faceIds?: string[] }
+const DELETE_FACES_MAX = 4096
+
+async function actionCleanupInternal(req: Request, body: { items?: CleanupItem[] }): Promise<Response> {
+  if (req.headers.get('x-internal-secret') !== SUPABASE_SERVICE_ROLE_KEY) {
+    return json({ error: 'forbidden' }, 403)
+  }
+  const gone = (err: unknown) => (err as { name?: string })?.name === 'ResourceNotFoundException'
+  const results: Array<{ id: number; ok: boolean; error?: string }> = []
+  for (const item of body.items ?? []) {
+    try {
+      if (!item.collectionId) throw new Error('collectionId required')
+      if (item.faceIds && item.faceIds.length > 0) {
+        for (let i = 0; i < item.faceIds.length; i += DELETE_FACES_MAX) {
+          try {
+            await rekognition.send(new DeleteFacesCommand({
+              CollectionId: item.collectionId,
+              FaceIds: item.faceIds.slice(i, i + DELETE_FACES_MAX),
+            }))
+          } catch (err) { if (!gone(err)) throw err }
+        }
+      } else {
+        try {
+          await rekognition.send(new DeleteCollectionCommand({ CollectionId: item.collectionId }))
+        } catch (err) { if (!gone(err)) throw err }
+      }
+      results.push({ id: item.id, ok: true })
+    } catch (err) {
+      results.push({ id: item.id, ok: false, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) })
+    }
+  }
+  return json({ results })
+}
+
 async function actionSearch(req: Request): Promise<Response> {
   const contentType = req.headers.get('content-type') ?? ''
   if (!contentType.startsWith('multipart/form-data')) {
@@ -797,6 +834,7 @@ serve(async (req) => {
       case 'index_kick':         return await actionIndexKick(body)
       case 'delete_collection':  return await actionDeleteCollection(req, body)
       case 'delete_image_faces': return await actionDeleteImageFaces(req, body)
+      case 'cleanup_internal':   return await actionCleanupInternal(req, body)
       default:
         return json({ error: `Unknown action: ${action}` }, 400)
     }
