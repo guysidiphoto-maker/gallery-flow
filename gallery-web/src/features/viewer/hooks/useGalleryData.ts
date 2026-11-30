@@ -59,19 +59,19 @@ export function useGalleryData(route: GalleryRoute | null) {
       return
     }
     const g = meta as unknown as Gallery
-    const gateOn = (meta as { signed_gate_enabled?: boolean }).signed_gate_enabled === true
+    // A password gallery sends no images until the unlock token is presented.
     const hasPw = (meta as { has_password?: boolean }).has_password === true
 
     if (isGalleryUnlocked(id)) setUnlocked(true)
 
     // Private face mode gets its rows from the face-search function instead;
     // gated galleries need the unlock token before any image/story RPC.
-    const mustWaitForUnlock = gateOn && hasPw && !isGalleryUnlocked(id)
+    const mustWaitForUnlock = hasPw && !isGalleryUnlocked(id)
     const skipImages = isPrivateFace(g) || mustWaitForUnlock
 
     // The bootstrap ran without an unlock token, so its images are only valid
     // for non-gated galleries.
-    const canUsePrefetchImages = !!prefetch && !skipImages && !gateOn
+    const canUsePrefetchImages = !!prefetch && !skipImages && !hasPw
     const imagesReq = canUsePrefetchImages
       ? Promise.resolve(prefetch!.images)
       : skipImages

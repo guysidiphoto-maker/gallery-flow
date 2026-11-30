@@ -1,6 +1,7 @@
 // Client-facing invitation endpoint: validate_invitation and accept_invitation.
-// Accepting with an email that already has an account binds to it without
-// touching its password (no hijack); a just-created user is rolled back on failure.
+// Holding the invite token proves nothing about an existing account, so an email
+// that already has one is bound only for a caller signed in as that account.
+// A just-created user is rolled back on failure.
 
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { withSentry } from '../server/sentryServer.js'
@@ -50,7 +51,6 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
       const password = String(body.password ?? '')
       if (!token) return void bad(res, 400, 'token_required')
       if (!isValidEmail(email)) return void bad(res, 400, 'invalid_email')
-      if (password.length < MIN_PASSWORD) return void bad(res, 400, 'weak_password')
 
       const inv = await lookupInvitation(token)
       // Uniform error for any invalid/expired/mismatch → no oracle about which.
@@ -65,18 +65,23 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
       const { data: existingId } = await supabase.rpc('cpv2_auth_user_id_by_email', { p_email: email })
       let authUserId = (existingId as string | null) ?? null
       let createdNew = false
-      let requiresLogin = false
 
-      if (!authUserId) {
+      if (authUserId) {
+        const callerId = await signedInUserId(req)
+        // Not signed in yet: the page signs the user in and calls again.
+        if (!callerId) return void res.status(200).json({ ok: true, email, requires_login: true })
+        if (callerId !== authUserId) return void bad(res, 400, 'invitation_invalid')
+      } else {
+        if (password.length < MIN_PASSWORD) return void bad(res, 400, 'weak_password')
         const { data: created, error: cErr } = await supabase.auth.admin.createUser({
           email, password, email_confirm: true,
         })
-        if (cErr || !created?.user?.id) return void bad(res, 500, 'account_create_failed')
+        if (cErr || !created?.user?.id) {
+          console.error('[client-portal] account_create_failed', cErr)
+          return void bad(res, 500, 'account_create_failed')
+        }
         authUserId = created.user.id
         createdNew = true
-      } else {
-        // Pre-existing account: bind WITHOUT changing the password.
-        requiresLogin = true
       }
 
       // Bind membership atomically via the definer RPC (re-validates hash/expiry/email).
@@ -96,15 +101,24 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
           targetType: 'membership', targetId: b.membership_id ?? null, metadata: { email },
         })
       }
-      // requires_login=true → client already had an account; sign in with existing
-      // password. false → new account created with the chosen password.
-      return void res.status(200).json({ ok: true, email, requires_login: requiresLogin })
+      // `created` tells the page to sign in with the password it just chose.
+      return void res.status(200).json({ ok: true, email, requires_login: false, created: createdNew })
     }
 
     return void bad(res, 400, 'unknown_action')
   } catch (e) {
-    return void bad(res, 500, 'internal_error', { detail: (e as Error)?.message?.slice(0, 200) })
+    console.error('[client-portal] internal_error', e)
+    return void bad(res, 500, 'internal_error')
   }
+}
+
+/** Id of the user whose access token is in the Authorization header, or null. */
+async function signedInUserId(req: VercelRequest): Promise<string | null> {
+  const header = req.headers.authorization
+  const jwt = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : ''
+  if (!jwt) return null
+  const { data, error } = await supabase!.auth.getUser(jwt)
+  return error ? null : data?.user?.id ?? null
 }
 
 type InvitationRow = { id: string; client_id: string; email: string; status: string; expires_at: string }

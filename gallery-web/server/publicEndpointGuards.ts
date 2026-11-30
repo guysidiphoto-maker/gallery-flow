@@ -3,7 +3,6 @@
 // and PII-safe log masking.
 
 import type { VercelRequest } from '@vercel/node'
-import type { SupabaseClient } from '@supabase/supabase-js'
 
 // Enabled by default (the forms are fully protected); PUBLIC_FORMS_ENABLED=false
 // is the emergency off switch.
@@ -53,32 +52,15 @@ export function maskEmail(e: string): string {
   return at <= 1 ? '***' : `${s[0]}***${s.slice(at)}`
 }
 
-// Rate limit by counting the endpoint's own rows in the window: in-memory counters
-// don't survive serverless instances. Fails open so a DB hiccup never blocks a guest.
-export async function countSince(
-  supabase: SupabaseClient,
-  table: string,
-  column: string,
-  value: string,
-  windowSeconds: number,
-): Promise<number> {
-  const since = new Date(Date.now() - windowSeconds * 1000).toISOString()
-  const { count, error } = await supabase
-    .from(table)
-    .select('id', { count: 'exact', head: true })
-    .eq(column, value)
-    .gte('created_at', since)
-  if (error) {
-    console.warn(`[rate-limit] count failed ${table}.${column}: ${error.message}`)
-    return 0
-  }
-  return count ?? 0
-}
-
-// Callers hard-block only on 'invalid'; 'absent'/'unavailable' fall through to
-// the rate limiter so a Cloudflare outage never blocks a legitimate guest.
+// Callers hard-block only on 'invalid'. 'unavailable' (Cloudflare down) never blocks
+// a guest. 'absent' while Turnstile is configured saves the submission but sends no
+// SMS/email: sending costs money and needs proof of a human.
 const CF_TURNSTILE_SECRET = process.env.CF_TURNSTILE_SECRET ?? ''
 const CF_SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
+
+export function isTurnstileConfigured(): boolean {
+  return !!CF_TURNSTILE_SECRET
+}
 
 export type TurnstileResult = 'ok' | 'invalid' | 'unavailable' | 'absent'
 

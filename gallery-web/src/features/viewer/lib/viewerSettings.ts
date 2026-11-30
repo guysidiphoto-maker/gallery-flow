@@ -54,7 +54,6 @@ export function resolveViewerSettings(gallery: Gallery | null) {
     lang: (rec.language as Lang) || 'he',
     imgBucket: imageBucketFor(gallery),
     accessType: (gallery?.access_type ?? s(raw, 'accessType', 'public')) as string,
-    signedGateOn: (gallery as { signed_gate_enabled?: boolean } | null)?.signed_gate_enabled === true,
     galleryTitle: s(raw, 'galleryTitle', '') || (gallery?.name ?? ''),
     clientName: s(raw, 'clientName', '') || gallery?.client_name,
     clientSelectionEnabled: raw.clientSelectionEnabled ?? false,

@@ -16,7 +16,9 @@ export function ClientInviteAccept() {
   })()
 
   const {
-    phase, email, clientName, password, confirm, error, changePassword, changeConfirm, handleAccept,
+    phase, email, clientName, password, confirm, loginPassword, error,
+    changePassword, changeConfirm, changeLoginPassword,
+    handleAccept, handleSignInAndAccept, handleGoogle,
   } = useInviteAccept(token)
   const loginHref = `/client-login?email=${encodeURIComponent(email)}`
 
@@ -41,22 +43,39 @@ export function ClientInviteAccept() {
   if (phase === 'requires_login') {
     return (
       <AuthShell>
-        <div className="mx-auto mb-[18px] flex size-11 items-center justify-center rounded-full bg-sage/14 text-[22px] font-semibold text-sage">
-          ✓
-        </div>
         <CardHeading
           as="h1"
           eyebrow={EYEBROW}
           title="כבר קיים לך חשבון"
-          lead="חיברנו את ההזמנה לחשבון הקיים שלך. התחברו עם הסיסמה הקיימת שלך."
+          lead="כדי לחבר את ההזמנה לחשבון הקיים, התחברו אליו."
           leadClassName="mb-6"
         />
-        <a
-          href={loginHref}
-          className="inline-block rounded-hair border border-ink bg-ink px-6 py-[13px] text-eyebrow tracking-label text-white uppercase no-underline"
+        <form
+          onSubmit={e => { e.preventDefault(); void handleSignInAndAccept() }}
+          className="flex flex-col gap-3.5 text-start"
         >
-          כניסה עם החשבון הקיים
-        </a>
+          <Field label="אימייל" className="gap-1.5">
+            <Input
+              type="email" value={email} readOnly dir="ltr" aria-readonly="true"
+              className={cn(inputClass, 'cursor-default bg-surface text-muted focus:border-line')}
+            />
+          </Field>
+          <Field label="הסיסמה של החשבון הקיים" className="gap-1.5">
+            <Input
+              type="password" autoComplete="current-password" dir="ltr"
+              value={loginPassword}
+              onChange={e => changeLoginPassword(e.target.value)}
+              className={inputClass}
+              autoFocus
+            />
+          </Field>
+          {error && <p role="alert" className="text-[13px] font-medium text-danger-strong">{error}</p>}
+          <Button type="submit" className="mt-1.5 px-6 py-[13px]">כניסה וקבלת ההזמנה</Button>
+        </form>
+        <Button variant="secondary" onClick={() => void handleGoogle()} className="mt-3 w-full px-6 py-[13px]">
+          כניסה עם Google
+        </Button>
+        <a href={loginHref} className={linkClass}>שכחתי סיסמה ←</a>
       </AuthShell>
     )
   }

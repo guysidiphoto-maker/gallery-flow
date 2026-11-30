@@ -1,22 +1,16 @@
 import { serviceClient } from '../server/supabase.js'
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { galleryReadySms, sendSms } from '../server/sms.js'
+import { isCronRequest } from '../server/cron.js'
+import { recordSend, sendAllowed } from '../server/sendLimits.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'GET' && req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' })
   }
 
-  // Cron-only (or a CRON_SECRET bearer for manual runs): otherwise any caller
-  // could trigger up to 50 SMS resends per invocation.
-  const isVercelCron = req.headers['x-vercel-cron'] === '1'
-  const cronSecret = process.env.CRON_SECRET
-  const authHeader = req.headers['authorization']
-  const hasManualSecret =
-    !!cronSecret && authHeader === `Bearer ${cronSecret}`
-  if (!isVercelCron && !hasManualSecret) {
-    return res.status(401).json({ error: 'unauthorized' })
-  }
+  // Each call can send up to 50 SMS, so only the scheduler may call it.
+  if (!isCronRequest(req)) return res.status(401).json({ error: 'unauthorized' })
 
   const supabase = serviceClient()
   if (!supabase) return res.status(500).json({ error: 'Server misconfigured' })
@@ -49,6 +43,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   for (const lead of leads) {
     const galleryUrl = eventMap.get(lead.event_id)
     if (!galleryUrl) continue
+    const target = { channel: 'sms' as const, recipient: lead.phone, ip: '', scopeId: lead.event_id }
+    if (!(await sendAllowed(supabase, target)).ok) continue
+    await recordSend(supabase, target)
 
     const result = await sendSms(lead.phone, galleryReadySms(lead.name, galleryUrl))
     retried++

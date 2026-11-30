@@ -86,6 +86,10 @@ export function EventCaptureForm({ form }: { form: Form }) {
           <TurnstileWidget siteKey={TURNSTILE_SITE_KEY} onToken={form.setTurnstileToken} />
         )}
 
+        {form.formError && (
+          <p role="alert" className="mb-3 text-center text-[13px] font-medium text-danger">{form.formError}</p>
+        )}
+
         <button
           type="submit"
           disabled={submitting}
