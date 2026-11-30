@@ -51,7 +51,7 @@ export function useCreateGallery(deps: {
         facePrivacyMode,
         accessType: 'public',
         downloadsEnabled: true,
-        bulkDownloadEnabled: false,
+        bulkDownloadEnabled: true,
         downloadQuality: 'web',
         studioName: '',
         logoUrl: null,

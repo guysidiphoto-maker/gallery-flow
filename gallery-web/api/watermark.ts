@@ -301,12 +301,14 @@ async function resolveImageContext(imagePath: string): Promise<{
   filename: string | null
 } | null> {
   if (!supabase) return null
-  const { data, error } = await supabase
-    .from('images')
-    .select('id, gallery_id, filename, storage_path, original_path, original_uploaded, galleries!inner(business_id, demo_expires_at, delivery_settings)')
-    .or(`original_path.eq.${imagePath},storage_path.eq.${imagePath}`)
-    .limit(1)
-    .maybeSingle()
+  // Two exact-match lookups: the path is caller input and must not be spliced into a filter.
+  const select = 'id, gallery_id, filename, original_path, original_uploaded, galleries!inner(business_id, demo_expires_at, delivery_settings)'
+  let { data, error } = await supabase.from('images').select(select)
+    .eq('web_preview_path', imagePath).limit(1).maybeSingle()
+  if (!error && !data) {
+    ;({ data, error } = await supabase.from('images').select(select)
+      .eq('original_path', imagePath).limit(1).maybeSingle())
+  }
   if (error || !data) return null
   const g = (data as { galleries?: { business_id?: string; demo_expires_at?: string | null; delivery_settings?: Record<string, unknown> } }).galleries
   if (!g?.business_id) return null
@@ -335,7 +337,8 @@ function sendImage(res: VercelResponse, buf: Buffer, mime: 'image/jpeg' | 'image
   // The URL embeds the storage path (stable per upload); brand-kit changes
   // need a manual purge.
   res.setHeader('Content-Type', mime)
-  res.setHeader('Cache-Control', 'public, max-age=31536000, s-maxage=86400, stale-while-revalidate=86400, immutable')
+  // Gated by short-lived tokens in the URL, so never cached by a CDN or kept by the browser.
+  res.setHeader('Cache-Control', 'private, no-store')
   res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/[^\w.\- ]/g, '_')}"`)
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.status(200).send(buf)
@@ -372,24 +375,19 @@ async function handler(req: VercelRequest, res: VercelResponse) {
   if (!ctx || ctx.businessId !== businessId) {
     res.status(404).json({ ok: false, error: 'image_not_found' }); return
   }
-  const { data: pvtOk, error: pvtErr } = await supabase.rpc('verify_public_gallery_session', {
-    p_token: pvt,
-    p_gallery_id: ctx.galleryId,
-  })
-  if (pvtErr || pvtOk !== true) {
-    res.status(401).json({ ok: false, error: 'invalid_pvt' }); return
-  }
-
-  // Password galleries additionally require a valid unlock token before
-  // we composite + stream the original. gallery_token_is_valid is a no-op
-  // (true) for non-password galleries and an enforced gate for password ones.
+  // Same rules as signing a link: viewer session, unlock token, originals only if delivered.
   const unlock = String(req.query.unlock ?? '').trim()
-  const { data: authzOk, error: authzErr } = await supabase.rpc('gallery_token_is_valid', {
-    p_gallery_id: ctx.galleryId,
-    p_token: unlock || null,
+  const { data: decision } = await supabase.rpc('storage_access_check', {
+    p_bucket: 'gallery-images',
+    p_path: imagePath,
+    p_pvt: pvt,
+    p_unlock: UUID_RE.test(unlock) ? unlock : null,
+    p_user: null,
   })
-  if (authzErr || authzOk !== true) {
-    res.status(401).json({ ok: false, error: 'unlock_required' }); return
+  if (decision !== 'ok') {
+    res.status(decision === 'not_found' ? 404 : decision === 'original_not_available' ? 403 : 401)
+      .json({ ok: false, error: decision ?? 'denied' })
+    return
   }
 
   const original = await downloadOriginal(ctx.bucket, imagePath)
@@ -408,14 +406,14 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     .maybeSingle()
   const galleryDeliverySettings =
     (galleryRow?.delivery_settings as Record<string, unknown> | null) ?? null
+  if (galleryDeliverySettings?.downloadsEnabled === false) {
+    res.status(403).json({ ok: false, error: 'downloads_disabled' }); return
+  }
 
+  // Fail closed: this endpoint exists to deliver marked files, never an unmarked one.
   const wmConfig = await loadWatermarkConfig(businessId, galleryDeliverySettings)
   if (!wmConfig) {
-    // Watermarking not configured — serve the original unmarked. The caller
-    // shouldn't have routed through here, but we don't punish them with a
-    // 500. Same fall-through as a composition error below.
-    sendImage(res, original, 'image/jpeg', fallbackName)
-    return
+    res.status(409).json({ ok: false, error: 'watermark_not_configured' }); return
   }
 
   // Compose. Any sharp/render failure → log + return original. A failed
@@ -468,12 +466,12 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     const mime: 'image/jpeg' | 'image/png' = sourceIsPng ? 'image/png' : 'image/jpeg'
     sendImage(res, outBuf, mime, fallbackName)
   } catch (err) {
-    console.warn('[watermark] compose failed, serving original', {
+    console.warn('[watermark] compose failed', {
       err: err instanceof Error ? err.message : String(err),
       image: imagePath,
       business: businessId,
     })
-    sendImage(res, original, 'image/jpeg', fallbackName)
+    res.status(500).json({ ok: false, error: 'watermark_failed' })
   }
 }
 

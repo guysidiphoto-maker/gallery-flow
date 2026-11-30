@@ -258,6 +258,7 @@ export function GalleryViewerPage() {
               isMobile={isMobile}
               faceSearchAvailable={faceSearchAvailable}
               downloadsEnabled={downloadsEnabled}
+              bulkDownloadEnabled={settings.bulkDownloadEnabled}
               hasFaceMatches={!!face.faceMatchIds}
               faceFilterActive={face.faceFilterActive}
               selectMode={selectMode}
@@ -351,7 +352,7 @@ export function GalleryViewerPage() {
         />
       )}
 
-      {isMobile && downloadsEnabled && !selectMode && viewerIndex === null && !face.showFaceSearch && !downloads.downloadProgress && (
+      {isMobile && downloadsEnabled && settings.bulkDownloadEnabled && !selectMode && viewerIndex === null && !face.showFaceSearch && !downloads.downloadProgress && (
         <MobileDownloadBar
           hint={isIOSUA() ? txt.tapToShare : txt.tapToSave}
           buttonLabel={isIOSUA() ? txt.saveAll : txt.downloadAll}
