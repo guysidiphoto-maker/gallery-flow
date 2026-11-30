@@ -226,14 +226,15 @@ export async function setHidden(
   clientCode: string | null,
 ): Promise<boolean> {
   const token = getStoredToken(galleryId)
-  const { error } = await supabase.rpc('gallery_set_hidden', {
+  const { data, error } = await supabase.rpc('gallery_set_hidden', {
     p_gallery_id: galleryId,
     p_image_id: imageId,
     p_hidden: hidden,
     p_token: token,
     p_client_code: clientCode,
   })
-  return !error
+  // false = not allowed (wrong code, too many attempts, locked gallery).
+  return !error && data === true
 }
 
 /** Server-side client-code check (`gallery_verify_client_code`); false on any error. */

@@ -22,8 +22,6 @@ export function useCreateGallery(deps: {
   // null = "no client yet", a first-class value that never blocks creation.
   const [newGalleryClientId, setNewGalleryClientId] = useState<string | null>(null)
   const [welcomeStyle, setWelcomeStyle] = useState<WelcomeStyle>('mosaic')
-  const [requireGalleryCode, setRequireGalleryCode] = useState(false)
-  const [galleryCode, setGalleryCode] = useState('')
   const [trackDownloads, setTrackDownloads] = useState(false)
   const [feedLayout, setFeedLayout] = useState<FeedLayout>('grid')
   // Turning face recognition on goes through a confirm dialog explaining it.
@@ -52,7 +50,6 @@ export function useCreateGallery(deps: {
         faceIndexEnabled: faceRecognition,
         facePrivacyMode,
         accessType: 'public',
-        password: null,
         downloadsEnabled: true,
         bulkDownloadEnabled: false,
         downloadQuality: 'web',
@@ -76,8 +73,6 @@ export function useCreateGallery(deps: {
         generateStories: false,
         showStories: true,
         welcomeStyle,
-        requireGalleryCode,
-        galleryCode: requireGalleryCode ? galleryCode : '',
         trackDownloads,
         feedLayout,
         ...brandDefaults,
@@ -107,8 +102,6 @@ export function useCreateGallery(deps: {
     setNewDate('')
     setNewGalleryClientId(null)
     setWelcomeStyle('mosaic')
-    setRequireGalleryCode(false)
-    setGalleryCode('')
     setTrackDownloads(false)
     setFeedLayout('grid')
     setFaceRecognition(false)
@@ -123,8 +116,6 @@ export function useCreateGallery(deps: {
     creating,
     newGalleryClientId, setNewGalleryClientId,
     welcomeStyle, setWelcomeStyle,
-    requireGalleryCode, setRequireGalleryCode,
-    galleryCode, setGalleryCode,
     trackDownloads, setTrackDownloads,
     feedLayout, setFeedLayout,
     faceRecognition, setFaceRecognition,
