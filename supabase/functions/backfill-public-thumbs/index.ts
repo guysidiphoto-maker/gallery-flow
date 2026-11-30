@@ -46,20 +46,13 @@ function json(body: unknown, status = 200): Response {
   })
 }
 
+// Compare the whole bearer with the service-role key: decoding the role claim
+// without checking the signature would trust any hand-made token.
 function requireServiceRole(req: Request) {
-  // The platform already verified the JWT (verify_jwt: true). We just need
-  // to confirm the role claim is `service_role`.
   const authHeader = req.headers.get('Authorization') ?? ''
   const token = authHeader.replace(/^Bearer\s+/i, '')
-  const parts = token.split('.')
-  if (parts.length !== 3) throw new Error('unauthorized')
-  let payload: { role?: string }
-  try {
-    payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))
-  } catch {
-    throw new Error('unauthorized')
-  }
-  if (payload.role !== 'service_role') throw new Error('unauthorized')
+  const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+  if (!key || token !== key) throw new Error('unauthorized')
 }
 
 interface Row {
