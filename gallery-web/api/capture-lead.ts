@@ -2,23 +2,15 @@ import { serviceClient } from '../server/supabase.js'
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import {
   isPublicFormsEnabled, isUuid, isValidEmail, cleanText, clientIp, maskPhone,
-  countSince, verifyTurnstileToken,
+  verifyTurnstileToken, isTurnstileConfigured,
 } from '../server/publicEndpointGuards.js'
 import { withSentry, captureApiError } from '../server/sentryServer.js'
-import { galleryReadySms, normalizePhone, sendSms } from '../server/sms.js'
+import { galleryReadySms, normalizePhone, sendSms, smsSafeName } from '../server/sms.js'
+import { recordSend, sendAllowed } from '../server/sendLimits.js'
 
-// Over a limit the lead is still saved and the gallery URL returned; only the
-// cost-bearing SMS is withheld.
-const LEAD_MAX_PER_EVENT_PER_MIN = 60    // simultaneous QR scans at a large event
-const LEAD_MAX_PER_PHONE_PER_HOUR = 5    // same phone across events / 3600s
-const GUEST_NAME_MAX = 80                // truncated before it enters the SMS body
-
-// ─── Phone normalization ────────────────────────────────────────────────────
-
-/** Normalize an Israeli mobile number to E.164 format (+972...) */
-// ─── Twilio SMS ─────────────────────────────────────────────────────────────
-
-// ─── Handler ────────────────────────────────────────────────────────────────
+// When the SMS is withheld the lead is still saved and the gallery URL returned.
+const GUEST_NAME_MAX = 80
+const LEAD_COLUMNS = 'id, whatsapp_status, whatsapp_message_id'
 
 async function handler(req: VercelRequest, res: VercelResponse) {
   // Emergency kill switch — return a clean disabled response before ANY work.
@@ -35,7 +27,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ ok: false, error: 'invalid_event' })
   }
   const guestName = cleanText(name, GUEST_NAME_MAX)
-  if (!guestName) {
+  if (!guestName || !smsSafeName(guestName)) {
     return res.status(400).json({ ok: false, error: 'missing_name', message: 'נא להזין שם מלא' })
   }
   const normalizedPhone = normalizePhone(cleanText(phone, 40))
@@ -51,9 +43,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     guestEmail = rawEmail
   }
 
-  // ── Turnstile (end-to-end): hard-block ONLY a definitively invalid token.
-  // 'absent'/'unavailable' fall through to the rate limiter so a Cloudflare
-  // outage or a widget that failed to load never blocks a real guest.
+  // ── Turnstile: block a definitively invalid token; see isTurnstileConfigured.
   const ts = await verifyTurnstileToken(cleanText(turnstileToken, 4096), ip)
   if (ts === 'invalid') {
     console.warn(`[capture-lead] blocked reason=turnstile event=${eventId} ip=${ip}`)
@@ -78,50 +68,43 @@ async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(410).json({ ok: false, error: 'event_closed', message: 'האירוע הזה כבר לא פעיל' })
     }
 
-    // Over the limit: withhold the SMS but still save the lead, so a guest at a
-    // busy event still gets access on-screen.
-    const perEvent = await countSince(supabase, 'event_leads', 'event_id', eventId, 60)
-    const perPhone = await countSince(supabase, 'event_leads', 'phone', normalizedPhone, 3600)
-    const withholdSms =
-      perEvent >= LEAD_MAX_PER_EVENT_PER_MIN || perPhone >= LEAD_MAX_PER_PHONE_PER_HOUR
-    if (withholdSms) {
-      console.warn(`[capture-lead] sms withheld reason=rate event=${eventId} phone=${maskPhone(normalizedPhone)} ip=${ip} perEvent=${perEvent} perPhone=${perPhone}`)
+    // A repeat submission keeps the guest's first details and never re-arms an SMS.
+    let { data: lead } = await supabase
+      .from('event_leads').select(LEAD_COLUMNS)
+      .eq('event_id', eventId).eq('phone', normalizedPhone).maybeSingle()
+    if (!lead) {
+      const { data: inserted, error: insertErr } = await supabase
+        .from('event_leads')
+        .insert({ event_id: eventId, name: guestName, phone: normalizedPhone, email: guestEmail, whatsapp_status: 'pending' })
+        .select(LEAD_COLUMNS)
+        .single()
+      if (insertErr?.code === '23505') {
+        ;({ data: lead } = await supabase
+          .from('event_leads').select(LEAD_COLUMNS)
+          .eq('event_id', eventId).eq('phone', normalizedPhone).maybeSingle())
+      } else if (insertErr) {
+        await captureApiError(insertErr, { endpoint: 'capture-lead', action: 'insert_lead', status: 500, eventId, reason: 'storage_failed' })
+        return res.status(500).json({ ok: false, error: 'storage_failed' })
+      } else {
+        lead = inserted
+      }
     }
+    if (!lead) return res.status(500).json({ ok: false, error: 'storage_failed' })
 
-    // Upsert lead (preserve data; dedupe by event+phone)
-    const { data: lead, error: insertErr } = await supabase
-      .from('event_leads')
-      .upsert(
-        {
-          event_id: eventId,
-          name: guestName,
-          phone: normalizedPhone,
-          email: guestEmail,
-          whatsapp_status: 'pending',
-        },
-        { onConflict: 'event_id,phone' },
-      )
-      .select('id, whatsapp_status, whatsapp_message_id')
-      .single()
-
-    if (insertErr) {
-      await captureApiError(insertErr, { endpoint: 'capture-lead', action: 'upsert_lead', status: 500, eventId, reason: 'storage_failed' })
-      return res.status(500).json({ ok: false, error: 'storage_failed' })
-    }
-
-    // Already delivered — don't re-send.
-    if (lead.whatsapp_status === 'sent' && lead.whatsapp_message_id) {
+    if (lead.whatsapp_status === 'sent') {
       return res.status(200).json({ ok: true, galleryUrl: event.gallery_url, smsSent: true, duplicate: true })
     }
 
-    // Rate-limited: lead is saved, SMS withheld, gallery link still returned.
-    if (withholdSms) {
-      await supabase
-        .from('event_leads')
-        .update({ whatsapp_status: 'pending', whatsapp_error: 'rate_limited' })
-        .eq('id', lead.id)
-      return res.status(200).json({ ok: true, galleryUrl: event.gallery_url, smsSent: false, reason: 'rate_limited' })
+    const target = { channel: 'sms' as const, recipient: normalizedPhone, ip, scopeId: eventId }
+    const withheld = ts === 'absent' && isTurnstileConfigured()
+      ? 'verification_required'
+      : await sendAllowed(supabase, target).then(d => (d.ok ? null : d.reason))
+    if (withheld) {
+      console.warn(`[capture-lead] sms withheld reason=${withheld} event=${eventId} phone=${maskPhone(normalizedPhone)} ip=${ip}`)
+      await supabase.from('event_leads').update({ whatsapp_error: withheld }).eq('id', lead.id)
+      return res.status(200).json({ ok: true, galleryUrl: event.gallery_url, smsSent: false, reason: withheld })
     }
+    await recordSend(supabase, target)
 
     // Send SMS (one inline retry on failure)
     let result = await sendSms(normalizedPhone, galleryReadySms(guestName, event.gallery_url))

@@ -39,16 +39,14 @@ async function handler(req: VercelRequest, res: VercelResponse) {
   let canonicalPath = `/gallery/${id || ''}`
 
   if (id) {
-    const { data: gallery } = await supabase
-      .from('galleries')
-      .select('id, name, delivery_settings')
-      .eq('id', id)
-      .in('status', ['live'])
-      .single()
+    // gallery_share_preview returns only live, password-free galleries and an
+    // allowlist of settings; don't widen it without a security review.
+    const { data: preview } = await supabase.rpc('gallery_share_preview', {
+      p_gallery_id: /^[0-9a-f-]{36}$/i.test(id) ? id : null,
+    })
+    const gallery = preview as { name: string | null; settings: Record<string, unknown> } | null
     if (gallery) {
-      // Allowlist: anything else in delivery_settings (notes, phone, clientCode)
-      // would leak into link previews. Don't extend without a security review.
-      const rawSettings = (gallery.delivery_settings || {}) as Record<string, unknown>
+      const rawSettings = gallery.settings || {}
       const safeSettings: {
         studioName?: string
         galleryTitle?: string

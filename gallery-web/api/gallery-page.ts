@@ -78,22 +78,14 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     }
   }
 
-  let gallery: Record<string, unknown> | null = null
-
-  if (legacyId) {
-    const { data } = await supabase.from('galleries').select('*')
-      .eq('id', legacyId).in('status', ['live']).single()
-    gallery = data
-  } else if (bizSlug && gallerySlug) {
-    const { data: bizRows } = await supabase.rpc('get_business_by_slug', { p_slug: bizSlug })
-    const biz = bizRows?.[0]
-    if (biz) {
-      const { data } = await supabase.from('galleries').select('*')
-        .eq('business_id', biz.id).eq('slug', gallerySlug)
-        .in('status', ['live']).single()
-      gallery = data
-    }
-  }
+  // Only what a link preview may show (live, no password; text allowlist).
+  const { data: preview } = await supabase.rpc('gallery_share_preview', legacyId
+    ? { p_gallery_id: /^[0-9a-f-]{36}$/i.test(legacyId) ? legacyId : null, p_section: sectionSlug }
+    : { p_business_slug: bizSlug, p_gallery_slug: gallerySlug, p_section: sectionSlug })
+  const gallery = preview as {
+    id: string; name: string | null; business_slug: string | null; section_name: string | null
+    first_image_path: string | null; settings: Record<string, unknown>
+  } | null
 
   if (!gallery) {
     return res.status(404).send('Gallery not found')
@@ -101,26 +93,16 @@ async function handler(req: VercelRequest, res: VercelResponse) {
   // Don't trust req.url for the canonical og:url (it's /api/gallery-page under
   // the rewrite); rebuild it from the resolved slugs.
   const canonicalPath = legacyId
-    ? `/${bizSlug}/gallery/${legacyId}`
+    ? `/${bizSlug ?? gallery.business_slug}/gallery/${legacyId}`
     : `/${bizSlug}/${gallerySlug}${sectionSlug ? `/${sectionSlug}` : ''}`
-
-  // Section page link → surface the section name in the card.
-  let sectionName: string | null = null
-  if (sectionSlug && sectionSlug !== 'more') {
-    const base = supabase.from('gallery_sections').select('name')
-      .eq('gallery_id', gallery.id as string)
-    const byId = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(sectionSlug)
-    const { data: sec } = await (byId ? base.eq('id', sectionSlug) : base.eq('slug', sectionSlug))
-      .limit(1).maybeSingle()
-    sectionName = (sec?.name as string) ?? null
-  }
+  const sectionName = gallery.section_name
 
   // Photographer-controlled values would otherwise break out of HTML attributes.
   const escapeHtml = (str: string): string =>
     str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
        .replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 
-  const s = (gallery.delivery_settings || {}) as Record<string, unknown>
+  const s = gallery.settings || {}
   const baseTitle = (s.galleryTitle as string) || (gallery.name as string) || 'Gallery'
   const title = sectionName ? `${baseTitle} — ${sectionName}` : baseTitle
   const studioName = (s.studioName as string) || ''
@@ -155,13 +137,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
   } else if (declaredCover) {
     ogImage = declaredCover
   } else {
-    const { data: imgs } = await supabase
-      .from('images')
-      .select('web_preview_path')
-      .eq('gallery_id', gallery.id)
-      .order('sort_order', { ascending: true })
-      .limit(1)
-    const firstPath = imgs?.[0]?.web_preview_path as string | undefined
+    const firstPath = gallery.first_image_path
     ogImage = firstPath
       ? ogTransform(firstPath)
       : `https://pixflow-ai.com/api/og?gallery=${encodeURIComponent(gallery.id as string)}`

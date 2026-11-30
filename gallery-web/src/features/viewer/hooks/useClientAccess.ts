@@ -58,6 +58,8 @@ export function useClientAccess(gallery: Gallery | null, unlocked: boolean, clie
       setVerifiedCode(clientCodeInput)
       sessionStorage.setItem(`client-role-${gallery.id}`, 'client')
       sessionStorage.setItem(`client-code-${gallery.id}`, clientCodeInput)
+      // Guests never receive hidden photos; reload so the list includes them for the client.
+      if (hiddenImageIds.size > 0) window.location.reload()
     } else {
       setClientCodeError(true)
     }

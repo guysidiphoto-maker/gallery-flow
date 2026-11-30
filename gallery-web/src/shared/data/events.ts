@@ -1,13 +1,9 @@
 // Event lead-capture pages (`events` table) behind a QR code at `/event/{id}`.
 
 import { supabase } from '@/shared/lib/supabase'
+import type { EventConfig } from '@/shared/types'
 
-/** The active event with this id, or null. */
+/** The active event with this id, or null, as `{ data, error }`. */
 export async function getActiveEvent(eventId: string) {
-  return supabase
-    .from('events')
-    .select('id, business_id, gallery_id, name, gallery_url, welcome_text, logo_url, is_active, created_at')
-    .eq('id', eventId)
-    .eq('is_active', true)
-    .maybeSingle()
+  return supabase.rpc('get_active_event', { p_event_id: eventId }).maybeSingle<EventConfig>()
 }

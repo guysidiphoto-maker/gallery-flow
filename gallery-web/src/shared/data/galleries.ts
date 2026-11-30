@@ -3,36 +3,9 @@
 
 import { supabase } from '@/shared/lib/supabase'
 
-/** The live-or-draft gallery with this slug in a business (errors when not exactly one). */
-export async function getGalleryBySlug(businessId: string, slug: string) {
-  return supabase.from('galleries').select('*')
-    .eq('business_id', businessId).eq('slug', slug)
-    .in('status', ['live', 'draft']).single()
-}
 
-/** Legacy slug fallback: first live-or-draft gallery whose name matches the slug with dashes as wildcards. */
-export async function findGalleryByNameSlug(businessId: string, slug: string) {
-  return supabase.from('galleries').select('*')
-    .eq('business_id', businessId).in('status', ['live', 'draft'])
-    .ilike('name', slug.replace(/-/g, '%')).limit(1)
-}
 
-/** A client's live galleries, newest published first. */
-export async function listLiveGalleriesForClient(clientId: string) {
-  return supabase
-    .from('galleries')
-    .select('id, name, client_name, image_count, published_at, delivery_settings')
-    .eq('client_id', clientId).eq('status', 'live')
-    .order('published_at', { ascending: false })
-}
 
-/** `{ id, name, published_at }` for the given gallery ids. */
-export async function listGalleryNames(galleryIds: string[]) {
-  return supabase
-    .from('galleries')
-    .select('id, name, published_at')
-    .in('id', galleryIds)
-}
 
 // ── Owner reads/writes (RLS: only the signed-in owner's galleries match) ──
 
@@ -79,6 +52,11 @@ export async function deleteGallery(galleryId: string) {
 }
 
 /** Validated, owner-checked delivery_settings patch; data is `{ ok, errors? }`. */
+/** Sets the gallery password, or removes it with an empty string. Owner only; hashed server-side. */
+export async function setGalleryPassword(galleryId: string, password: string) {
+  return supabase.rpc('set_gallery_password', { p_gallery_id: galleryId, p_password: password })
+}
+
 export async function updateGallerySettings(galleryId: string, patch: Record<string, unknown>) {
   return supabase.rpc('update_gallery_settings', { p_gallery_id: galleryId, p_patch: patch })
 }

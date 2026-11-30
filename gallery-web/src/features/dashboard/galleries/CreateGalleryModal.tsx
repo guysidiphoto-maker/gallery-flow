@@ -35,8 +35,6 @@ export function CreateGalleryModal({ form, tokenBalance, locale, ownerT }: {
   const ref = useFocusTrap<HTMLDivElement>(true, close)
   const { newName, creating } = form
   const privacyRows = [
-    { key: 'code',  on: form.requireGalleryCode, set: form.setRequireGalleryCode,
-      title: 'קוד גישה לגלריה', desc: 'דרשו קוד כניסה לצפייה בגלריה' },
     { key: 'track', on: form.trackDownloads, set: form.setTrackDownloads,
       title: 'מעקב הורדות',     desc: 'עקבו אחרי הורדות לפי אימייל' },
   ] as const
@@ -113,15 +111,6 @@ export function CreateGalleryModal({ form, tokenBalance, locale, ownerT }: {
         {privacyRows.map((row, i, arr) => (
           <div key={row.key} className={i === arr.length - 1 ? undefined : 'mb-[18px]'}>
             <SwitchRow title={row.title} desc={row.desc} on={row.on} onClick={() => row.set(!row.on)} />
-            {row.key === 'code' && row.on && (
-              <Input
-                type="text"
-                value={form.galleryCode}
-                onChange={(e) => form.setGalleryCode(e.target.value)}
-                placeholder="הזינו קוד גישה"
-                className="mt-2.5 py-3"
-              />
-            )}
           </div>
         ))}
 

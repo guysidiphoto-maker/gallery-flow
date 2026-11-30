@@ -1,9 +1,9 @@
-// Public sitemap: indexable marketing routes from seo/registry.ts plus every live,
-// public (non-password, non-code) gallery. Cached for an hour.
+// Public sitemap: indexable marketing routes from seo/registry.ts plus the live,
+// password-free galleries whose studio opted in. Cached for an hour.
 
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { allRoutes } from '../seo/registry.js'
-import { SUPABASE_ANON_KEY, SUPABASE_URL } from '../server/env.js'
+import { serviceClient } from '../server/supabase.js'
 
 
 const SITE_ORIGIN =
@@ -28,28 +28,23 @@ function xmlEscape(s: string): string {
 }
 
 async function fetchPublicGalleries(): Promise<Array<{ url: string; lastmod?: string }>> {
-  // Live galleries with access_type public/null AND no requireGalleryCode: both
-  // filters guard against drift between the column and the legacy JSONB key.
-  const url =
-    `${SUPABASE_URL}/rest/v1/galleries` +
-    `?select=slug,published_at,businesses(slug)` +
-    `&status=eq.live` +
-    `&or=(access_type.is.null,access_type.eq.public)` +
-    `&limit=2000`
+  // Only galleries whose studio turned on "show in search engines", live and
+  // without a password. Galleries are unlisted by default.
+  const supabase = serviceClient()
+  if (!supabase) return []
   let rows: GalleryRow[] = []
-  try {
-    const res = await fetch(url, {
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      },
-    })
-    if (!res.ok) return []
-    rows = (await res.json()) as GalleryRow[]
-  } catch (err) {
-    console.warn('[sitemap] gallery fetch failed', err)
+  const { data, error } = await supabase
+    .from('galleries')
+    .select('slug, published_at, businesses(slug)')
+    .eq('status', 'live')
+    .is('password_hash', null)
+    .eq('delivery_settings->>listInSitemap', 'true')
+    .limit(2000)
+  if (error) {
+    console.warn('[sitemap] gallery fetch failed', error.message)
     return []
   }
+  rows = (data ?? []) as unknown as GalleryRow[]
   const out: Array<{ url: string; lastmod?: string }> = []
   for (const row of rows) {
     if (!row.slug) continue

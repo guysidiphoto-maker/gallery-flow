@@ -26,3 +26,13 @@ export async function clientHasLegacyPin(clientId: string): Promise<boolean> {
   const { data, error } = await supabase.rpc('client_has_legacy_pin', { p_client_id: clientId })
   return !error && data === true
 }
+
+/** Live galleries of a client with a cover path (`client_portal_galleries`), as `{ data, error }`. */
+export async function listClientGalleries(clientId: string) {
+  return supabase.rpc('client_portal_galleries', { p_client_id: clientId })
+}
+
+/** Top-pick photos across a client's open galleries (`client_portfolio_top_picks`), as `{ data, error }`. */
+export async function listClientTopPicks(clientId: string) {
+  return supabase.rpc('client_portfolio_top_picks', { p_client_id: clientId })
+}

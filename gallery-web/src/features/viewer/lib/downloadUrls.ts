@@ -25,10 +25,10 @@ export function legacyDownloadUrl(img: GalleryImage, ctx: DownloadUrlContext): s
   return storageUrl(ctx.imgBucket, path)
 }
 
-/** The object a download serves at every quality setting: the original once it's
- *  uploaded. storage_path is a 2048px display copy, never the delivered file. */
+/** What a non-HD download serves: the 2048px web copy ('web' and 'high' quality).
+ *  The server only hands out original_path when the gallery delivers originals. */
 function downloadPath(img: GalleryImage): string {
-  return img.original_uploaded && img.original_path ? img.original_path : img.storage_path
+  return img.storage_path
 }
 
 /**

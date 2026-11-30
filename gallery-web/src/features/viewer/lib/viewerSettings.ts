@@ -54,7 +54,6 @@ export function resolveViewerSettings(gallery: Gallery | null) {
     lang: (rec.language as Lang) || 'he',
     imgBucket: imageBucketFor(gallery),
     accessType: (gallery?.access_type ?? s(raw, 'accessType', 'public')) as string,
-    signedGateOn: (gallery as { signed_gate_enabled?: boolean } | null)?.signed_gate_enabled === true,
     galleryTitle: s(raw, 'galleryTitle', '') || (gallery?.name ?? ''),
     clientName: s(raw, 'clientName', '') || gallery?.client_name,
     clientSelectionEnabled: raw.clientSelectionEnabled ?? false,
@@ -71,6 +70,8 @@ export function resolveViewerSettings(gallery: Gallery | null) {
     // 'high' is the ~2048px web derivative; only an explicit 'original' serves originals.
     downloadQuality: s(raw, 'downloadQuality', 'high'),
     downloadsEnabled: raw.downloadsEnabled !== undefined ? raw.downloadsEnabled : rec.allowDownloads !== false,
+    // "Download all" follows the gallery's bulk-download setting; single photos don't.
+    bulkDownloadEnabled: raw.bulkDownloadEnabled !== false,
     trackDownloads: rec.trackDownloads === true,
     faceSearchAvailable,
     facePrivacyMode,
