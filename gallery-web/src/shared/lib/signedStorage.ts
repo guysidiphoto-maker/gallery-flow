@@ -2,7 +2,7 @@
 // URL on failure. Sends the client session / public-viewer token so the server
 // can check the path's gallery scope.
 
-import { storageUrl } from './supabase'
+import { storageUrl, supabase } from './supabase'
 
 interface CacheEntry { url: string; expiresAt: number }
 
@@ -83,11 +83,14 @@ export async function signedStorageUrl(
       const token = options.token ?? readSessionToken()
       const pvt = options.pvt ?? readPublicViewerToken()
       const unlockToken = options.unlockToken
+      // A signed-in owner may sign files of their own galleries without a viewer session.
+      const { data: { session } } = await supabase.auth.getSession()
       const res = await fetch('/api/gallery-access', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { 'X-Client-Session': token } : {}),
+          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
         },
         body: JSON.stringify({
           action: 'signed_url',

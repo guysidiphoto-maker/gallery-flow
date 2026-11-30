@@ -3,7 +3,6 @@
 // Functions here retry and return plain values (null / [] / status), never throw.
 
 import { supabase } from '@/shared/lib/supabase'
-import { listImageDimensions } from './images'
 
 const TOKEN_KEY_PREFIX = 'gf_token_'
 
@@ -25,27 +24,13 @@ async function rpcWithRetry(
   return last
 }
 
-// Re-alias web_preview_path → storage_path and best-effort fill missing pixel
-// dims. Shared by getImages and bootstrapGallery so both produce identical rows.
+// Re-alias web_preview_path → storage_path. Shared by getImages and bootstrapGallery
+// so both produce identical rows (pixel dims already come with every row).
 async function normalizeImageRows(
-  galleryId: string,
+  _galleryId: string,
   data: Array<Record<string, unknown>>,
 ): Promise<Array<Record<string, unknown>>> {
-  const rows: Array<Record<string, unknown>> = data.map(row => ({
-    ...row,
-    storage_path: row.storage_path ?? row.web_preview_path,
-  }))
-  if (rows.length > 0 && rows[0].width == null) {
-    const { data: dimRows } = await listImageDimensions(galleryId)
-    if (dimRows) {
-      const byId = new Map(dimRows.map(d => [d.id as string, d]))
-      for (const r of rows) {
-        const d = byId.get(r.id as string)
-        if (d?.width && d?.height) { r.width = d.width; r.height = d.height }
-      }
-    }
-  }
-  return rows
+  return data.map(row => ({ ...row, storage_path: row.storage_path ?? row.web_preview_path }))
 }
 
 export interface BootstrapResult<M = unknown, I = unknown, S = unknown> {
@@ -186,6 +171,11 @@ export async function getImagesResult<T = unknown>(
   return { ok: true, data: rows as T[] }
 }
 
+/** The client code verified in this tab, if any; it makes the server include photos the client hid. */
+function verifiedClientCode(galleryId: string): string | null {
+  try { return sessionStorage.getItem(`client-code-${galleryId}`) } catch { return null }
+}
+
 /** One raw `gallery_get_images` page as `{ data, error }`: no retry, no row normalization. */
 export async function fetchImagesPage(galleryId: string, token: string | null, offset: number, limit: number) {
   return supabase.rpc('gallery_get_images', {
@@ -193,7 +183,21 @@ export async function fetchImagesPage(galleryId: string, token: string | null, o
     p_token: token,
     p_offset: offset,
     p_limit: limit,
+    p_client_code: verifiedClientCode(galleryId),
   })
+}
+
+/** Gallery id for a business + gallery slug (or an old name-based link), or null. */
+export async function findGalleryIdBySlug(businessSlug: string, gallerySlug: string): Promise<string | null> {
+  const { data, error } = await supabase.rpc('gallery_find_by_slug', {
+    p_business_slug: businessSlug, p_gallery_slug: gallerySlug,
+  })
+  return error ? null : (data as string | null)
+}
+
+/** A gallery's sections for visitors, as `{ data, error }`. */
+export async function listPublicSections(galleryId: string) {
+  return supabase.rpc('gallery_sections_public', { p_gallery_id: galleryId })
 }
 
 /** The gallery's stories (`gallery_get_stories`), [] on failure. */
@@ -226,14 +230,15 @@ export async function setHidden(
   clientCode: string | null,
 ): Promise<boolean> {
   const token = getStoredToken(galleryId)
-  const { error } = await supabase.rpc('gallery_set_hidden', {
+  const { data, error } = await supabase.rpc('gallery_set_hidden', {
     p_gallery_id: galleryId,
     p_image_id: imageId,
     p_hidden: hidden,
     p_token: token,
     p_client_code: clientCode,
   })
-  return !error
+  // false = not allowed (wrong code, too many attempts, locked gallery).
+  return !error && data === true
 }
 
 /** Server-side client-code check (`gallery_verify_client_code`); false on any error. */

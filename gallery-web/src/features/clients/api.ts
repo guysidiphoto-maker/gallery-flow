@@ -186,7 +186,8 @@ export function setMembershipStatus(input: {
   return post({ action: 'set_membership_status', ...input })
 }
 
-export function sendPasswordReset(membershipId: string): Promise<ApiResult<{ reset_link: string | null }>> {
+/** Emails a password-reset link to the member; the studio never receives the link. */
+export function sendPasswordReset(membershipId: string): Promise<ApiResult<{ sent: boolean; email: string }>> {
   return post({ action: 'send_password_reset', membershipId })
 }
 

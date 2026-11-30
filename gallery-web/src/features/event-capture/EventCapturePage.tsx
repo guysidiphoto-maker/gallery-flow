@@ -31,7 +31,7 @@ export function EventCapturePage() {
 
       {(phase === 'form' || phase === 'submitting') && event && <EventCaptureForm form={form} />}
 
-      {phase === 'done' && <EventCaptureSuccess whatsappSent={form.whatsappSent} galleryUrl={form.galleryUrl} />}
+      {phase === 'done' && <EventCaptureSuccess smsSent={form.smsSent} galleryUrl={form.galleryUrl} />}
     </div>
   )
 }

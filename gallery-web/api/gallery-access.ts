@@ -27,10 +27,9 @@ interface SignedUrlBody {
   action: 'signed_url'
   bucket?: string
   path?: string
-  /** Public-viewer token, verified against the gallery id in `path`'s second segment. */
+  /** Viewer session of the gallery that owns the path. */
   pvt?: string
-  /** Password-gallery unlock token; required for /originals/ paths when
-   *  SIGNED_URL_ENFORCE_ORIGINALS=1. */
+  /** Password-gallery unlock token. */
   unlockToken?: string
 }
 interface PublicGallerySessionBody {
@@ -82,7 +81,7 @@ async function handleVerifyCode(
     p_user_agent: userAgent,
   })
   if (error) {
-    res.status(500).json({ ok: false, error: 'verify_failed', detail: error.message?.slice(0, 200) }); return
+    res.status(500).json({ ok: false, error: 'verify_failed' }); return
   }
 
   // RPC returns SETOF or a single composite row. Normalize to one row.
@@ -142,7 +141,7 @@ async function handleRedeemToken(
 
   const { data, error } = await supabase.rpc('verify_client_token', { p_token: token })
   if (error) {
-    res.status(500).json({ ok: false, error: 'verify_failed', detail: error.message?.slice(0, 200) }); return
+    res.status(500).json({ ok: false, error: 'verify_failed' }); return
   }
 
   const clientId = (data as string | null) ?? null
@@ -151,12 +150,25 @@ async function handleRedeemToken(
 }
 
 // ── Action: signed_url ──────────────────────────────────────────────────
+// A one-hour link to one stored file of a live gallery, for the gallery's owner or
+// a visitor holding that gallery's viewer session (and unlock token if it has a
+// password). Originals only when the gallery delivers originals.
 
-const ALLOWED_BUCKETS = new Set(['gallery-images', 'gallery-stories', 'demo-uploads'])
+const ALLOWED_BUCKETS = new Set(['gallery-images', 'gallery-stories'])
+const UUID_PATH_SEG = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-// When '1', signing an /originals/ path requires a public-viewer token and, for
-// password galleries, an unlock token. Off = legacy advisory behavior.
-const SIGNED_URL_ENFORCE_ORIGINALS = process.env.SIGNED_URL_ENFORCE_ORIGINALS === '1'
+/** Id of the signed-in user (an owner downloading from the dashboard), or null. */
+async function bearerUserId(req: VercelRequest): Promise<string | null> {
+  const h = req.headers.authorization
+  const jwt = typeof h === 'string' && h.startsWith('Bearer ') ? h.slice(7).trim() : ''
+  if (!jwt) return null
+  const { data, error } = await supabase!.auth.getUser(jwt)
+  return error ? null : data?.user?.id ?? null
+}
+
+const SIGN_DENIED: Record<string, number> = {
+  not_found: 404, pvt_required: 401, unlock_required: 401, original_not_available: 403,
+}
 
 async function handleSignedUrl(
   body: SignedUrlBody,
@@ -170,69 +182,31 @@ async function handleSignedUrl(
   if (!bucket || !path) { res.status(400).json({ ok: false, error: 'bucket_and_path_required' }); return }
   if (!ALLOWED_BUCKETS.has(bucket)) { res.status(400).json({ ok: false, error: 'bucket_not_allowed' }); return }
   // Only a whole '..' segment is traversal; real filenames like `x_11..jpg` exist.
-  if (path.split('/').some(seg => seg === '..')) {
-    res.status(400).json({ ok: false, error: 'invalid_path' }); return
-  }
-  if (path.startsWith('/') || path.includes('//')) {
+  if (path.split('/').some(seg => seg === '..') || path.startsWith('/') || path.includes('//')) {
     res.status(400).json({ ok: false, error: 'invalid_path' }); return
   }
 
-  // Advisory only: a client session token is verified when present but not required.
-  const headerToken = String(req.headers['x-client-session'] ?? '').trim()
-  let tokenClientId: string | null = null
-  if (headerToken) {
-    const { data } = await supabase.rpc('verify_client_token', { p_token: headerToken })
-    tokenClientId = (data as string | null) ?? null
+  // One database call decides, from the row that owns the path (see storage_access_check).
+  const unlockToken = String(body.unlockToken ?? '').trim()
+  const { data: decision, error: checkErr } = await supabase.rpc('storage_access_check', {
+    p_bucket: bucket,
+    p_path: path,
+    p_pvt: String(body.pvt ?? '').trim() || null,
+    p_unlock: UUID_PATH_SEG.test(unlockToken) ? unlockToken : null,
+    p_user: await bearerUserId(req),
+  })
+  if (checkErr) {
+    console.error('[signed_url] check_failed', checkErr.message)
+    res.status(500).json({ ok: false, error: 'check_failed' }); return
   }
-
-  // Paths are `<biz_slug>/<gallery_id>/<thumbs|web|originals>/<file>`. Outside
-  // the originals gate below, a pvt mismatch is only logged.
-  const pvt = String(body.pvt ?? '').trim()
-  const segments = path.split('/')
-  const galleryIdGuess = segments[1] // <slug>/<gallery_id>/...
-  const galleryIdValid =
-    !!galleryIdGuess &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(galleryIdGuess)
-  let pvtValidated = false
-  let pvtMismatch = false
-  if (pvt && bucket === 'gallery-images' && galleryIdValid) {
-    const { data, error: pvtErr } = await supabase.rpc('verify_public_gallery_session', {
-      p_token: pvt,
-      p_gallery_id: galleryIdGuess,
-    })
-    if (!pvtErr) {
-      pvtValidated = data === true
-      pvtMismatch = !pvtValidated
-      if (pvtMismatch) {
-        console.warn('[signed_url] pvt provided but failed verification', { galleryIdGuess })
-      }
-    }
-  }
-
-  // With a private bucket this signed URL is the only way to an original, so it
-  // needs a pvt plus, for password galleries, an unlock token
-  // (gallery_token_is_valid is always true for non-password galleries).
-  const isOriginalPath = bucket === 'gallery-images' && segments.includes('originals')
-  if (SIGNED_URL_ENFORCE_ORIGINALS && isOriginalPath) {
-    if (!galleryIdValid) {
-      res.status(400).json({ ok: false, error: 'invalid_path' }); return
-    }
-    if (!pvtValidated) {
-      res.status(401).json({ ok: false, error: 'pvt_required' }); return
-    }
-    const unlockToken = String(body.unlockToken ?? '').trim()
-    const { data: authzOk, error: authzErr } = await supabase.rpc('gallery_token_is_valid', {
-      p_gallery_id: galleryIdGuess,
-      p_token: unlockToken || null,
-    })
-    if (authzErr || authzOk !== true) {
-      res.status(401).json({ ok: false, error: 'unlock_required' }); return
-    }
+  if (decision !== 'ok') {
+    res.status(SIGN_DENIED[decision as string] ?? 403).json({ ok: false, error: decision }); return
   }
 
   const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 60 * 60)
   if (error || !data?.signedUrl) {
-    res.status(500).json({ ok: false, error: 'sign_failed', detail: error?.message?.slice(0, 200) })
+    console.error('[signed_url] sign_failed', { bucket, message: error?.message })
+    res.status(500).json({ ok: false, error: 'sign_failed' })
     return
   }
 
@@ -240,9 +214,6 @@ async function handleSignedUrl(
     ok: true,
     url: data.signedUrl,
     expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-    // Observability: shows whether clients still call without a token.
-    token_present: tokenClientId !== null,
-    pvt_validated: pvtValidated,
   })
 }
 
@@ -321,7 +292,7 @@ async function handlePublicGallerySession(
     .gte('issued_at', oneHourAgo)
   if (countErr) {
     console.error('[public_gallery_session] rate_check_failed', { galleryId, ip, message: countErr.message })
-    res.status(500).json({ ok: false, error: 'rate_check_failed', detail: countErr.message.slice(0, 200) }); return
+    res.status(500).json({ ok: false, error: 'rate_check_failed' }); return
   }
   const recentCount = count ?? 0
 
@@ -361,12 +332,12 @@ async function handlePublicGallerySession(
       res.status(404).json({ ok: false, error: 'gallery_not_live' }); return
     }
     console.error('[public_gallery_session] issue_failed', { galleryId, ip, message: rpcErr.message, code: rpcErr.code, hint: rpcErr.hint })
-    res.status(500).json({ ok: false, error: 'issue_failed', detail: rpcErr.message?.slice(0, 200) }); return
+    res.status(500).json({ ok: false, error: 'issue_failed' }); return
   }
   const row = Array.isArray(data) ? data[0] : data
   if (!row?.token || !row?.expires_at) {
     console.error('[public_gallery_session] rpc_returned_empty', { galleryId, ip, dataShape: typeof data, isArray: Array.isArray(data) })
-    res.status(500).json({ ok: false, error: 'issue_failed', detail: 'rpc_returned_empty' }); return
+    res.status(500).json({ ok: false, error: 'issue_failed' }); return
   }
 
   res.status(200).json({
@@ -396,7 +367,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     case 'redeem_token': return handleRedeemToken(body as RedeemTokenBody, res)
     case 'signed_url': return handleSignedUrl(body as SignedUrlBody, req, res)
     case 'public_gallery_session': return handlePublicGallerySession(body as PublicGallerySessionBody, req, res)
-    default: return res.status(400).json({ ok: false, error: 'unknown_action', detail: String(action) })
+    default: return res.status(400).json({ ok: false, error: 'unknown_action' })
   }
 }
 

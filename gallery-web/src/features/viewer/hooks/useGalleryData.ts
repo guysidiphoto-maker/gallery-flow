@@ -7,10 +7,8 @@ import {
   getStories as gcGetStories,
   bootstrapGallery as gcBootstrap,
   type GalleryMeta,
+  findGalleryIdBySlug, listPublicSections,
 } from '@/shared/data/publicGallery'
-import { getBusinessBySlug } from '@/shared/data/businesses'
-import { findGalleryByNameSlug, getGalleryBySlug } from '@/shared/data/galleries'
-import { listGallerySections } from '@/shared/data/sections'
 import type { Gallery, GalleryImage, GallerySection, Story } from '@/shared/types'
 import { isGalleryUnlocked } from '../components/PasswordGate'
 import { applyPublishedSnapshot } from '../lib/publishedSnapshot'
@@ -54,26 +52,26 @@ export function useGalleryData(route: GalleryRoute | null) {
     // Section names are not sensitive and don't depend on meta, so fetch them alongside it.
     const sectionsReq = prefetch
       ? Promise.resolve({ data: prefetch.sections })
-      : listGallerySections(id)
+      : listPublicSections(id)
     const meta = prefetch?.meta ?? await gcGetMeta(id)
     if (!meta) {
       setError('Gallery not found')
       return
     }
     const g = meta as unknown as Gallery
-    const gateOn = (meta as { signed_gate_enabled?: boolean }).signed_gate_enabled === true
+    // A password gallery sends no images until the unlock token is presented.
     const hasPw = (meta as { has_password?: boolean }).has_password === true
 
     if (isGalleryUnlocked(id)) setUnlocked(true)
 
     // Private face mode gets its rows from the face-search function instead;
     // gated galleries need the unlock token before any image/story RPC.
-    const mustWaitForUnlock = gateOn && hasPw && !isGalleryUnlocked(id)
+    const mustWaitForUnlock = hasPw && !isGalleryUnlocked(id)
     const skipImages = isPrivateFace(g) || mustWaitForUnlock
 
     // The bootstrap ran without an unlock token, so its images are only valid
     // for non-gated galleries.
-    const canUsePrefetchImages = !!prefetch && !skipImages && !gateOn
+    const canUsePrefetchImages = !!prefetch && !skipImages && !hasPw
     const imagesReq = canUsePrefetchImages
       ? Promise.resolve(prefetch!.images)
       : skipImages
@@ -135,14 +133,9 @@ export function useGalleryData(route: GalleryRoute | null) {
           return
         }
         if (boot.status === 'not_found') { setError('Gallery not found'); return }
-        const { data: bizRows } = await getBusinessBySlug(route.businessSlug)
-        const biz = bizRows?.[0]
-        if (!biz) { setError('Gallery not found'); return }
-        // Draft is included so the owner can deep-link into an unpublished gallery.
-        const { data: g } = await getGalleryBySlug(biz.id, route.gallerySlug)
-        if (g) { loadGallery(gen, g.id); return }
-        const { data: byName } = await findGalleryByNameSlug(biz.id, route.gallerySlug)
-        if (byName?.[0]) { loadGallery(gen, byName[0].id); return }
+        // Includes the owner's own drafts, so they can deep-link into an unpublished gallery.
+        const id = await findGalleryIdBySlug(route.businessSlug, route.gallerySlug)
+        if (id) { loadGallery(gen, id); return }
         setError('Gallery not found')
       } catch { setError('Gallery not found') }
     })()

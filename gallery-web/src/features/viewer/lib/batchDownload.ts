@@ -42,6 +42,7 @@ export async function runBatchDownload(imgs: GalleryImage[], opts: BatchOptions,
         ui.setProgress({ current: i + 1, total: imgs.length })
         try {
           const res = await fetch(resolved[i].url)
+          if (!res.ok) continue
           const blob = await res.blob()
           const cleanName = imgs[i].filename.replace(/\.[^.]+$/, '') + '.jpg'
           files.push(new File([blob], cleanName, { type: 'image/jpeg' }))
@@ -79,9 +80,8 @@ export async function runBatchDownload(imgs: GalleryImage[], opts: BatchOptions,
           imageIds: imgs.map(i => i.id),
           pvt,
           unlockToken: getStoredToken(ctx.galleryId) ?? undefined,
-          quality: ctx.wantsHd ? 'original' : 'web',
           filenameStem: safeTitle,
-          watermark: opts.watermarkEnabled,
+          clientCode: sessionStorage.getItem(`client-code-${ctx.galleryId}`) ?? undefined,
         }),
       })
       if (!res.ok) throw new Error(`zip_${res.status}`)
@@ -107,6 +107,7 @@ export async function runBatchDownload(imgs: GalleryImage[], opts: BatchOptions,
           ? (await resolveDownloadUrl(imgs[i], ctx)).url
           : legacyDownloadUrl(imgs[i], ctx)
         const res = await fetch(fetchUrl)
+        if (!res.ok) continue
         const blob = await res.blob()
         let name = imgs[i].filename || `photo-${i + 1}.jpg`
         if (usedNames.has(name)) {

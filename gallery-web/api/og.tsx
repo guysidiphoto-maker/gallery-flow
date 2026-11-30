@@ -45,24 +45,13 @@ interface GalleryLite {
   name: string | null
   delivery_settings: Record<string, unknown> | null
   image_count: number | null
-  businesses?: { name?: string | null; brand_kit?: BrandKit | null } | null
+  first_image_path?: string | null
 }
 
 interface GalleryWithBrand {
   gallery: GalleryLite
   brand: BrandKit | null
   businessName: string | null
-}
-
-async function sbFetch(path: string): Promise<unknown> {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    headers: {
-      apikey: SUPABASE_ANON_KEY,
-      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-    },
-  })
-  if (!res.ok) return null
-  return await res.json()
 }
 
 // Defensive normaliser — brand_kit is JSONB so the column can legitimately be
@@ -82,61 +71,48 @@ function normaliseBrandKit(raw: unknown): BrandKit | null {
 }
 
 async function lookupGallery(params: URLSearchParams): Promise<GalleryWithBrand | null> {
-  // PostgREST embedded select pulls the parent businesses row in the same
-  // request — `businesses(name,brand_kit)` adds the join, no extra DB call.
-  const SELECT = 'id,name,delivery_settings,image_count,businesses(name,brand_kit)'
-
+  // gallery_share_preview: live, password-free galleries only, with a text
+  // allowlist and the studio's public branding.
   const id = params.get('gallery') || params.get('id')
-  if (id) {
-    const rows = (await sbFetch(
-      `galleries?select=${SELECT}&id=eq.${encodeURIComponent(id)}&status=in.(live)&limit=1`,
-    )) as GalleryLite[] | null
-    const gallery = rows?.[0]
-    if (!gallery) return null
-    return {
-      gallery,
-      brand: normaliseBrandKit(gallery.businesses?.brand_kit),
-      businessName: gallery.businesses?.name ?? null,
-    }
-  }
   const businessSlug = params.get('business')
   const gallerySlug = params.get('slug')
-  if (businessSlug && gallerySlug) {
-    const bizRows = (await fetch(`${SUPABASE_URL}/rest/v1/rpc/get_business_by_slug`, {
-      method: 'POST',
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ p_slug: businessSlug }),
-    }).then((r) => (r.ok ? r.json() : null))) as Array<{ id: string }> | null
-    const businessId = bizRows?.[0]?.id
-    if (!businessId) return null
-    const rows = (await sbFetch(
-      `galleries?select=${SELECT}&business_id=eq.${businessId}&slug=eq.${encodeURIComponent(gallerySlug)}&status=in.(live)&limit=1`,
-    )) as GalleryLite[] | null
-    const gallery = rows?.[0]
-    if (!gallery) return null
-    return {
-      gallery,
-      brand: normaliseBrandKit(gallery.businesses?.brand_kit),
-      businessName: gallery.businesses?.name ?? null,
-    }
+  const args = id
+    ? { p_gallery_id: /^[0-9a-f-]{36}$/i.test(id) ? id : null }
+    : businessSlug && gallerySlug
+      ? { p_business_slug: businessSlug, p_gallery_slug: gallerySlug }
+      : null
+  if (!args) return null
+  const preview = (await fetch(`${SUPABASE_URL}/rest/v1/rpc/gallery_share_preview`, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(args),
+  }).then(r => (r.ok ? r.json() : null)).catch(() => null)) as {
+    id: string; name: string | null; image_count: number | null; business_name: string | null
+    first_image_path: string | null; settings: Record<string, unknown>; brand: unknown
+  } | null
+  if (!preview) return null
+  return {
+    gallery: {
+      id: preview.id,
+      name: preview.name,
+      delivery_settings: preview.settings ?? {},
+      image_count: preview.image_count,
+      first_image_path: preview.first_image_path,
+    },
+    brand: normaliseBrandKit(preview.brand),
+    businessName: preview.business_name,
   }
-  return null
 }
 
 async function pickCoverUrl(g: GalleryLite): Promise<string | null> {
   const settings = (g.delivery_settings ?? {}) as Record<string, unknown>
   const declared = typeof settings.coverImageUrl === 'string' ? settings.coverImageUrl : null
   if (declared) return declared
-  const imgs = (await sbFetch(
-    `images?select=web_preview_path&gallery_id=eq.${g.id}&order=sort_order.asc&limit=1`,
-  )) as Array<{ web_preview_path: string | null }> | null
-  const path = imgs?.[0]?.web_preview_path
-  if (!path) return null
-  return buildRenderUrl(path)
+  return g.first_image_path ? buildRenderUrl(g.first_image_path) : null
 }
 
 // @vercel/og fetches the logo itself while rastering; this 1s probe only decides

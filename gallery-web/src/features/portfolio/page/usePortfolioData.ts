@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
-import { listLiveGalleriesForClient } from '@/shared/data/galleries'
-import { getFirstImage, listTopPicks } from '@/shared/data/images'
+import { listClientGalleries, listClientTopPicks } from '@/shared/data/clientPortal'
 import { loadPortfolioSettings, DEFAULT_SETTINGS, type PortfolioSettings } from '../portfolioSettings'
 import { imgUrl, readStr, type GalleryRow, type ImageRow } from './lib'
 
@@ -17,20 +16,18 @@ export function usePortfolioData(clientId: string) {
   useEffect(() => {
     if (!clientId) { setLoading(false); return }
     ;(async () => {
-      const { data } = await listLiveGalleriesForClient(clientId)
-      if (!data?.length) { setLoading(false); return }
+      const { data: rows } = await listClientGalleries(clientId)
+      const data = (rows ?? []) as Array<GalleryRow & { cover_path: string | null }>
+      if (!data.length) { setLoading(false); return }
       setGalleries(data)
       const s0 = (data[0].delivery_settings || {}) as Record<string, unknown>
       setClientName(data[0].client_name || readStr(s0, 'clientName') || '')
       setStudioName(readStr(s0, 'studioName'))
       const cm = new Map<string, string>()
-      await Promise.all(data.map(async g => {
-        const { data: img } = await getFirstImage(g.id, 'thumbnail_path, storage_path:web_preview_path')
-        if (img) cm.set(g.id, imgUrl(img.thumbnail_path || img.storage_path))
-      }))
+      data.forEach(g => { if (g.cover_path) cm.set(g.id, imgUrl(g.cover_path)) })
       setCovers(cm)
-      const { data: picks } = await listTopPicks(data.map(g => g.id))
-      if (picks) setTopPicks(picks)
+      const { data: picks } = await listClientTopPicks(clientId)
+      if (picks) setTopPicks(picks as ImageRow[])
       setSettings(loadPortfolioSettings(clientId))
       setLoading(false)
     })()
