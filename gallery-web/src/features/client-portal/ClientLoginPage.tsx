@@ -13,12 +13,50 @@ export function ClientLogin() {
     } catch { return '' }
   })()
 
+  const fromReset = (() => {
+    try { return new URLSearchParams(window.location.search).get('reset') === '1' } catch { return false }
+  })()
+
   const {
     email, password, changeEmail, changePassword,
     submitting, error, resetNotice, redirecting, handleLogin, handleForgotPassword,
-  } = useClientLogin(initialEmail)
+    settingPassword, newPassword, changeNewPassword, handleSetPassword,
+  } = useClientLogin(initialEmail, fromReset)
 
   if (redirecting) return <PageLoader dir="rtl" label="נכנס לאזור הלקוח" />
+
+  if (settingPassword) {
+    return (
+      <AuthShell>
+        <CardHeading
+          as="h1"
+          eyebrow="Pixflow · Client Portal"
+          title="בחירת סיסמה חדשה"
+          lead="הזינו סיסמה חדשה לחשבון שלכם (לפחות 8 תווים)."
+          leadClassName="mb-7"
+        />
+        <form
+          onSubmit={e => { e.preventDefault(); if (!submitting) void handleSetPassword() }}
+          className="flex flex-col gap-3.5 text-start"
+        >
+          <Field label="סיסמה חדשה" className="gap-1.5">
+            <Input
+              type="password" autoComplete="new-password" dir="ltr"
+              value={newPassword}
+              onChange={e => changeNewPassword(e.target.value)}
+              disabled={submitting}
+              className={inputClass}
+              autoFocus
+            />
+          </Field>
+          {error && <p role="alert" className="text-[13px] font-medium text-danger-strong">{error}</p>}
+          <Button type="submit" disabled={submitting} className="mt-1.5 px-6 py-[13px] disabled:opacity-70">
+            {submitting ? 'שומר…' : 'שמירת סיסמה'}
+          </Button>
+        </form>
+      </AuthShell>
+    )
+  }
 
   return (
     <AuthShell>

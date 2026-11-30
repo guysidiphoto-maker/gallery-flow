@@ -1,10 +1,12 @@
 // Owner-side client-portal mutations (one multi-action endpoint; reads go through
 // the self-scoped cpv2_owner_* RPCs). Every action is owner-scoped, audited and
-// fails closed. No emails are sent: invite/reset links are returned to the owner.
+// fails closed. Invite links are returned to the owner; password resets are emailed
+// to the member only, so the owner never holds a credential for someone else's account.
 
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { withSentry } from '../server/sentryServer.js'
-import { serviceClient } from '../server/supabase.js'
+import { anonClient, serviceClient } from '../server/supabase.js'
+import { SITE_ORIGIN } from '../server/env.js'
 import { isAllowedOrigin } from '../server/origin.js'
 import {
   requireOwnerBusiness, clientBelongsToBusiness, appendAudit, withinRateLimit,
@@ -17,15 +19,8 @@ export const maxDuration = 30
 
 const supabase = serviceClient()
 
-
-function originBase(req: VercelRequest): string {
-  const origin = req.headers.origin
-  if (typeof origin === 'string' && origin) return origin.replace(/\/$/, '')
-  const host = req.headers.host
-  return host ? `https://${host}` : ''
-}
-function acceptLink(req: VercelRequest, token: string): string {
-  return `${originBase(req)}/client-invite/accept?token=${encodeURIComponent(token)}`
+function acceptLink(token: string): string {
+  return `${SITE_ORIGIN}/client-invite/accept?token=${encodeURIComponent(token)}`
 }
 
 function slugifyClient(name: string): string {
@@ -72,7 +67,7 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
             .insert({ name, business_id: businessId, slug }).select('id').maybeSingle()
           if (data?.id) { clientId = data.id as string; break }
           if (error && !String(error.message).includes('duplicate')) {
-            return void bad(res, 500, 'create_failed', { detail: error.message?.slice(0, 200) })
+            { console.error('[client-admin] create_failed', error); return void bad(res, 500, 'create_failed') }
           }
         }
         if (!clientId) return void bad(res, 500, 'create_failed')
@@ -85,7 +80,7 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
 
         let invite: { link: string; email: string } | undefined
         if (wantInvite) {
-          invite = await createInvite(req, businessId, clientId, email, 'client_admin', actorUserId)
+          invite = await createInvite(businessId, clientId, email, 'client_admin', actorUserId)
         }
         return void res.status(200).json({ ok: true, client_id: clientId, invite })
       }
@@ -105,7 +100,7 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
           .select('id, status').eq('client_id', clientId).eq('email', email).maybeSingle()
         if (existing && existing.status === 'active') return void bad(res, 409, 'already_active_member')
 
-        const invite = await createInvite(req, businessId, clientId, email, role, actorUserId, existing?.id as string | undefined)
+        const invite = await createInvite(businessId, clientId, email, role, actorUserId, existing?.id as string | undefined)
         return void res.status(200).json({ ok: true, invite })
       }
 
@@ -124,12 +119,12 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
         const { error } = await supabase.from('client_invitations')
           .update({ token_hash: tokenHash, expires_at: inviteExpiryISO(), resent_count: currentResent + 1 })
           .eq('id', invitationId)
-        if (error) return void bad(res, 500, 'resend_failed', { detail: error.message?.slice(0, 200) })
+        if (error) { console.error('[client-admin] resend_failed', error); return void bad(res, 500, 'resend_failed') }
         await appendAudit(supabase, {
           businessId, clientId: inv.client_id as string, actorType: 'owner', actorUserId,
           action: 'invitation_resent', targetType: 'invitation', targetId: invitationId,
         })
-        return void res.status(200).json({ ok: true, invite: { link: acceptLink(req, token), email: inv.email } })
+        return void res.status(200).json({ ok: true, invite: { link: acceptLink(token), email: inv.email } })
       }
 
       // ── cancel_invitation ──────────────────────────────────────────────
@@ -160,7 +155,7 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
         const { error } = await supabase.rpc('cpv2_set_membership_status', {
           p_business_id: businessId, p_membership_id: membershipId, p_status: status,
         })
-        if (error) return void bad(res, 500, 'status_failed', { detail: error.message?.slice(0, 200) })
+        if (error) { console.error('[client-admin] status_failed', error); return void bad(res, 500, 'status_failed') }
 
         const auditAction = status === 'disabled' ? 'membership_disabled'
           : status === 'revoked' ? 'membership_revoked' : 'membership_reactivated'
@@ -171,7 +166,7 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
         return void res.status(200).json({ ok: true, status })
       }
 
-      // ── send_password_reset (Supabase recovery link; no email sent) ─────
+      // ── send_password_reset (emailed to the member; nothing returned) ──
       case 'send_password_reset': {
         const membershipId = String(body.membershipId ?? '')
         if (!membershipId) return void bad(res, 400, 'membershipId_required')
@@ -181,15 +176,15 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
         if (!m.auth_user_id) return void bad(res, 409, 'not_accepted_yet')
         if (!(await withinRateLimit(supabase, businessId, 'password_reset_requested', 20, 60))) return void bad(res, 429, 'rate_limited')
 
-        const { data: link, error } = await supabase.auth.admin.generateLink({
-          type: 'recovery', email: String(m.email),
+        const { error } = await anonClient().auth.resetPasswordForEmail(String(m.email), {
+          redirectTo: `${SITE_ORIGIN}/client-login?reset=1`,
         })
-        if (error) return void bad(res, 500, 'reset_failed', { detail: error.message?.slice(0, 200) })
+        if (error) { console.error('[client-admin] reset_email_failed', error); return void bad(res, 502, 'reset_email_failed') }
         await appendAudit(supabase, {
           businessId, clientId: m.client_id as string, actorType: 'owner', actorUserId,
           action: 'password_reset_requested', targetType: 'membership', targetId: membershipId,
         })
-        return void res.status(200).json({ ok: true, reset_link: link?.properties?.action_link ?? null })
+        return void res.status(200).json({ ok: true, sent: true, email: m.email })
       }
 
       // ── assign_gallery / reassign_gallery ───────────────────────────────
@@ -201,7 +196,7 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
         const { data, error } = await supabase.rpc('cpv2_assign_gallery', {
           p_business_id: businessId, p_gallery_id: galleryId, p_client_id: clientId,
         })
-        if (error) return void bad(res, 400, 'assign_failed', { detail: error.message?.slice(0, 200) })
+        if (error) { console.error('[client-admin] assign_failed', error); return void bad(res, 400, 'assign_failed') }
         const prev = (data as { previous_client_id?: string } | null)?.previous_client_id ?? null
         const reassigned = !!prev && prev !== clientId
         await appendAudit(supabase, {
@@ -235,7 +230,7 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
         const { data, error } = await supabase.rpc('cpv2_unassign_gallery', {
           p_business_id: businessId, p_gallery_id: galleryId,
         })
-        if (error) return void bad(res, 400, 'unassign_failed', { detail: error.message?.slice(0, 200) })
+        if (error) { console.error('[client-admin] unassign_failed', error); return void bad(res, 400, 'unassign_failed') }
         const prev = (data as { previous_client_id?: string } | null)?.previous_client_id ?? null
         await appendAudit(supabase, {
           businessId, clientId: prev, actorType: 'owner', actorUserId,
@@ -248,13 +243,14 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
         return void bad(res, 400, 'unknown_action')
     }
   } catch (e) {
-    return void bad(res, 500, 'internal_error', { detail: (e as Error)?.message?.slice(0, 200) })
+    console.error('[client-admin] internal_error', e)
+    return void bad(res, 500, 'internal_error')
   }
 }
 
 /** Create membership (if needed) + a pending invitation; return the accept link. */
 async function createInvite(
-  req: VercelRequest, businessId: string, clientId: string, email: string,
+  businessId: string, clientId: string, email: string,
   role: string, actorUserId: string, existingMembershipId?: string,
 ): Promise<{ link: string; email: string }> {
   const sb = supabase!
@@ -275,7 +271,7 @@ async function createInvite(
     businessId, clientId, actorType: 'owner', actorUserId,
     action: 'invitation_sent', targetType: 'membership', targetId: membershipId, metadata: { email, role },
   })
-  return { link: acceptLink(req, token), email }
+  return { link: acceptLink(token), email }
 }
 
 export default withSentry('client-admin', handler)

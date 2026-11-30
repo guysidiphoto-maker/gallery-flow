@@ -46,6 +46,7 @@ export const AUDIT_ACTION_HE: Record<string, string> = {
 // so the UI never shows a raw code alone.
 const ERROR_HE: Record<string, string> = {
   rate_limited: 'יותר מדי בקשות. המתן דקה ונסה שוב.',
+  reset_email_failed: 'שליחת האימייל נכשלה. נסה שוב מאוחר יותר.',
   already_active_member: 'משתמש זה כבר פעיל אצל הלקוח.',
   forbidden: 'אין הרשאה לפעולה זו.',
   forbidden_origin: 'הבקשה נחסמה מטעמי אבטחה.',
