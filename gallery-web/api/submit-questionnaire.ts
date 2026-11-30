@@ -2,22 +2,18 @@ import { serviceClient } from '../server/supabase.js'
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import {
   isPublicFormsEnabled, isUuid, isValidEmail, cleanText, clientIp,
-  maskPhone, maskEmail, countSince, verifyTurnstileToken,
+  maskPhone, maskEmail, verifyTurnstileToken, isTurnstileConfigured,
 } from '../server/publicEndpointGuards.js'
 import { withSentry, captureApiError } from '../server/sentryServer.js'
-import { normalizePhone, sendSms } from '../server/sms.js'
+import { normalizePhone, sendSms, smsSafeName } from '../server/sms.js'
+import { recordSend, sendAllowed, type SendTarget } from '../server/sendLimits.js'
 
-// Over a limit the response is still saved; only the SMS/email notification is withheld.
-const RESP_MAX_PER_QUESTIONNAIRE_PER_MIN = 60  // burst cap per questionnaire / 60s
-const RESP_MAX_PER_CONTACT_PER_HOUR = 5        // same email/phone / 3600s
+// When a notification is withheld the response is still saved.
 const NAME_MAX = 80
 const ANSWERS_MAX_BYTES = 20000                // reject pathological payloads
 
-// ─── Phone normalization ────────────────────────────────────────────────────
-
-// ─── SMS via Twilio ─────────────────────────────────────────────────────────
-
-// ─── Handler ────────────────────────────────────────────────────────────────
+const escapeHtml = (v: string) =>
+  v.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))
 
 async function handler(req: VercelRequest, res: VercelResponse) {
   // Emergency kill switch.
@@ -43,7 +39,9 @@ async function handler(req: VercelRequest, res: VercelResponse) {
   if (JSON.stringify(answers).length > ANSWERS_MAX_BYTES) {
     return res.status(400).json({ ok: false, error: 'answers_too_large' })
   }
-  const phone = cleanText(respondentPhone, 40) || null
+  const rawPhone = cleanText(respondentPhone, 40)
+  // Stored normalised when it is a mobile number, so limits can't be dodged by formatting.
+  const phone = rawPhone ? (normalizePhone(rawPhone) ?? rawPhone) : null
   let email: string | null = null
   const rawEmail = cleanText(respondentEmail, 254)
   if (rawEmail) {
@@ -53,7 +51,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     email = rawEmail
   }
 
-  // ── Turnstile (end-to-end): hard-block ONLY a definitively invalid token. ──
+  // ── Turnstile: block a definitively invalid token; see isTurnstileConfigured. ──
   const ts = await verifyTurnstileToken(cleanText(turnstileToken, 4096), ip)
   if (ts === 'invalid') {
     console.warn(`[submit-questionnaire] blocked reason=turnstile questionnaire=${questionnaireId} ip=${ip}`)
@@ -86,16 +84,6 @@ async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
-    // ── Rate limiting computed BEFORE the insert, so the current request's own
-    // row is NOT counted (mirrors capture-lead.ts). Over the limit, the
-    // response is still saved but SMS/email are withheld. ──
-    const perQuestionnaire = await countSince(supabase, 'questionnaire_responses', 'questionnaire_id', questionnaireId, 60)
-    const contactCol = phone ? 'respondent_phone' : email ? 'respondent_email' : null
-    const contactVal = phone || email || ''
-    const perContact = contactCol ? await countSince(supabase, 'questionnaire_responses', contactCol, contactVal, 3600) : 0
-    const withholdNotify =
-      perQuestionnaire >= RESP_MAX_PER_QUESTIONNAIRE_PER_MIN || perContact >= RESP_MAX_PER_CONTACT_PER_HOUR
-
     // Insert response (preserve data before any notification)
     const { error: insertErr } = await supabase
       .from('questionnaire_responses')
@@ -112,9 +100,19 @@ async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(500).json({ ok: false, error: 'storage_failed' })
     }
 
-    if (withholdNotify) {
-      console.warn(`[submit-questionnaire] notify withheld reason=rate questionnaire=${questionnaireId} contact=${phone ? maskPhone(phone) : maskEmail(email ?? '')} ip=${ip}`)
-      return res.status(200).json({ ok: true, smsSent: false, emailSent: false, reason: 'rate_limited' })
+    if (ts === 'absent' && isTurnstileConfigured()) {
+      console.warn(`[submit-questionnaire] notify withheld reason=verification_required questionnaire=${questionnaireId} ip=${ip}`)
+      return res.status(200).json({ ok: true, smsSent: false, emailSent: false, reason: 'verification_required' })
+    }
+    // Checked and recorded per channel right before each send.
+    const mayNotify = async (t: SendTarget): Promise<boolean> => {
+      const d = await sendAllowed(supabase, t)
+      if (!d.ok) {
+        console.warn(`[submit-questionnaire] ${t.channel} withheld reason=${d.reason} questionnaire=${questionnaireId} to=${t.channel === 'sms' ? maskPhone(t.recipient) : maskEmail(t.recipient)} ip=${ip}`)
+        return false
+      }
+      await recordSend(supabase, t)
+      return true
     }
 
     // Build gallery URL if a gallery is linked.
@@ -126,8 +124,8 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     let smsSent = false
     if (questionnaire.send_method === 'sms' && phone) {
       const normalized = normalizePhone(phone)
-      if (normalized) {
-        const text = `היי ${name}! 📸\nתודה שמילאת את השאלון.` + (galleryUrl ? `\nצפה בגלריה שלך כאן:\n${galleryUrl}` : '')
+      if (normalized && await mayNotify({ channel: 'sms', recipient: normalized, ip, scopeId: questionnaireId })) {
+        const text = `היי ${smsSafeName(name)}! 📸\nתודה שמילאת את השאלון.` + (galleryUrl ? `\nצפה בגלריה שלך כאן:\n${galleryUrl}` : '')
         const result = await sendSms(normalized, text)
         smsSent = result.ok
         if (!result.ok) {
@@ -140,7 +138,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     let emailSent = false
     if (questionnaire.send_method === 'email' && email) {
       const resendKey = process.env.RESEND_API_KEY
-      if (resendKey) {
+      if (resendKey && await mayNotify({ channel: 'email', recipient: email, ip, scopeId: questionnaireId })) {
         try {
           const html = `<!DOCTYPE html>
 <html dir="rtl" lang="he">
@@ -158,7 +156,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
         <!-- Body -->
         <tr><td style="padding:36px 32px 32px;">
           <p style="margin:0 0 20px;font-size:16px;color:#1a1a2e;line-height:1.7;text-align:right;">
-            היי ${name},<br>תודה על הפרטים שמילאת!
+            היי ${escapeHtml(name)},<br>תודה על הפרטים שמילאת!
           </p>
 
           ${galleryUrl ? `

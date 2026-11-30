@@ -52,6 +52,11 @@ export async function deleteGallery(galleryId: string) {
 }
 
 /** Validated, owner-checked delivery_settings patch; data is `{ ok, errors? }`. */
+/** Sets the gallery password, or removes it with an empty string. Owner only; hashed server-side. */
+export async function setGalleryPassword(galleryId: string, password: string) {
+  return supabase.rpc('set_gallery_password', { p_gallery_id: galleryId, p_password: password })
+}
+
 export async function updateGallerySettings(galleryId: string, patch: Record<string, unknown>) {
   return supabase.rpc('update_gallery_settings', { p_gallery_id: galleryId, p_patch: patch })
 }

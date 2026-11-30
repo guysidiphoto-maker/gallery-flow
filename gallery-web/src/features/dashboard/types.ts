@@ -21,6 +21,8 @@ export interface Gallery {
   // delivery_settings has no value (galleries created before the JSONB keys).
   event_date?: string | null
   event_location?: string | null
+  // 'password' while a password is set (the server keeps this in step with the hash).
+  access_type?: string | null
 }
 
 export interface GalleryImage {
@@ -72,7 +74,7 @@ export type Toast = ReturnType<typeof useToast>['showToast']
 export type Confirm = ReturnType<typeof useConfirm>['confirm']
 
 export const GALLERY_COLUMNS =
-  'id, name, slug, image_count, published_at, status, download_count, favorite_count, delivery_settings, event_date, event_location'
+  'id, name, slug, image_count, published_at, status, download_count, favorite_count, delivery_settings, event_date, event_location, access_type'
 
 export const IMAGE_COLUMNS_WITH_ORIGINAL =
   'id, filename, storage_path:web_preview_path, thumbnail_path, original_path, is_top_pick, sort_order, section_id'

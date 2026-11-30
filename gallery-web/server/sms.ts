@@ -35,6 +35,18 @@ export function normalizePhone(raw: string): string | null {
   return null
 }
 
+/**
+ * A guest's name as it may appear in an SMS: letters (any script), digits, spaces,
+ * hyphen and apostrophe only, so the field can't carry a link or other text.
+ */
+export function smsSafeName(raw: string): string {
+  return String(raw ?? '')
+    .replace(/[^\p{L}\p{M}\p{N} '\-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40)
+}
+
 /** SMS text sent to a guest when their event gallery is ready. */
 export const galleryReadySms = (guestName: string, galleryUrl: string) =>
-  `היי ${guestName}! 📸\nהגלריה מהאירוע מוכנה.\nצפה בתמונות שלך כאן:\n${galleryUrl}`
+  `היי ${smsSafeName(guestName)}! 📸\nהגלריה מהאירוע מוכנה.\nצפה בתמונות שלך כאן:\n${galleryUrl}`

@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import type React from 'react'
-import { updateGallery } from '@/shared/data/galleries'
+import { setGalleryPassword as setGalleryPasswordRpc, updateGallery } from '@/shared/data/galleries'
 import { validateDeliverySettingsPatch, summarizeValidationErrors } from '@/shared/gallery/deliverySettingsSchema'
 import { rollbackSettingsPatch } from '../lib/settingsRollback'
 import { saveDeliverySettings, TEXT_INPUT_KEYS, TEXT_WRITE_DEBOUNCE_MS } from '../lib/deliverySettings'
@@ -150,7 +150,29 @@ export function useGallerySettings(deps: {
     }
   }
 
-  return { updateGallerySetting, updateGallerySettings, renameGalleryTitle, toggleFaceIndex }
+  // Not optimistic: the server hashes the password and decides access_type.
+  async function setGalleryPassword(password: string): Promise<boolean> {
+    if (!editingGallery) return false
+    const gid = editingGallery.id
+    const { data, error } = await setGalleryPasswordRpc(gid, password)
+    const res = data as { ok?: boolean; error?: string; has_password?: boolean } | null
+    if (error || !res?.ok) {
+      showToast({ kind: 'error', text: res?.error === 'password_too_short'
+        ? 'הסיסמה חייבת להכיל לפחות 6 תווים.'
+        : 'שמירת הסיסמה נכשלה. נסה שוב.' })
+      return false
+    }
+    const accessType = res.has_password ? 'password' : 'public'
+    const apply = (g: Gallery) => g.id === gid
+      ? { ...g, access_type: accessType, delivery_settings: { ...(g.delivery_settings ?? {}), accessType } }
+      : g
+    setEditingGallery(g => g && apply(g))
+    setGalleries(prev => prev.map(apply))
+    showToast({ kind: 'success', text: res.has_password ? 'הגלריה מוגנת בסיסמה.' : 'הסיסמה הוסרה.' })
+    return true
+  }
+
+  return { updateGallerySetting, updateGallerySettings, renameGalleryTitle, toggleFaceIndex, setGalleryPassword }
 }
 
 export type GallerySettingsApi = ReturnType<typeof useGallerySettings>

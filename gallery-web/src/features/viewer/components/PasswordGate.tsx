@@ -8,15 +8,11 @@ interface PasswordGateProps {
   galleryId: string
   galleryName: string
   onUnlock: () => void
-  // Signed-gate galleries only auto-unlock from a fresh token, never the legacy flag.
-  requireToken?: boolean
   lang?: 'he' | 'en'
   // Deliberately small, low-res render so faces can't be read before unlock.
   coverUrl?: string | null
 }
 
-// Legacy session flag: tabs unlocked before signed tokens aren't re-prompted.
-const LEGACY_KEY_PREFIX = 'gf_unlocked_'
 
 const GATE_STRINGS = {
   he: {
@@ -41,7 +37,7 @@ const GATE_STRINGS = {
   },
 } as const
 
-export function PasswordGate({ galleryId, galleryName, onUnlock, requireToken, lang = 'he', coverUrl }: PasswordGateProps) {
+export function PasswordGate({ galleryId, galleryName, onUnlock, lang = 'he', coverUrl }: PasswordGateProps) {
   const str = GATE_STRINGS[lang] ?? GATE_STRINGS.he
   const [value, setValue] = useState('')
   const [error, setError] = useState(false)
@@ -54,12 +50,10 @@ export function PasswordGate({ galleryId, galleryName, onUnlock, requireToken, l
 
   const gateRef = useFocusTrap<HTMLDivElement>(true)
 
-  // Auto-unlock from a stored signed token, or (non-signed galleries) the legacy flag.
+  // Only a live unlock token counts: the server sends no photos without one.
   useEffect(() => {
-    if (getStoredToken(galleryId)) { onUnlock(); return }
-    if (requireToken) return
-    if (sessionStorage.getItem(LEGACY_KEY_PREFIX + galleryId) === '1') onUnlock()
-  }, [galleryId, onUnlock, requireToken])
+    if (getStoredToken(galleryId)) onUnlock()
+  }, [galleryId, onUnlock])
 
   useEffect(() => {
     if (cooldownLeft <= 0) return
@@ -79,8 +73,7 @@ export function PasswordGate({ galleryId, galleryName, onUnlock, requireToken, l
     setSubmitting(false)
 
     if (res.ok === true) {
-      // verifyPassword stored the signed token; the legacy flag covers older tabs.
-      sessionStorage.setItem(LEGACY_KEY_PREFIX + galleryId, '1')
+      // verifyPassword stored the unlock token.
       onUnlock()
       return
     }
@@ -177,6 +170,5 @@ export function PasswordGate({ galleryId, galleryName, onUnlock, requireToken, l
 }
 
 export function isGalleryUnlocked(galleryId: string): boolean {
-  if (getStoredToken(galleryId)) return true
-  return sessionStorage.getItem(LEGACY_KEY_PREFIX + galleryId) === '1'
+  return !!getStoredToken(galleryId)
 }

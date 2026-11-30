@@ -23,6 +23,11 @@ export function queueLead(payload: Record<string, string>) {
   } catch { /* noop */ }
 }
 
+/**
+ * Re-posts queued leads. The bot-check token they were queued with has expired by
+ * now, so it is dropped (the server then saves the lead without sending an SMS).
+ * Only network and server errors are kept for another try.
+ */
 export async function flushQueue() {
   try {
     const raw = localStorage.getItem(QUEUE_KEY)
@@ -30,14 +35,17 @@ export async function flushQueue() {
     const queue: Record<string, string>[] = JSON.parse(raw)
     if (queue.length === 0) return
     localStorage.removeItem(QUEUE_KEY)
-    for (const payload of queue) {
-      await fetch('/api/capture-lead', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch(() => {
+    for (const { turnstileToken: _stale, ...payload } of queue) {
+      try {
+        const res = await fetch('/api/capture-lead', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        if (res.status >= 500) queueLead(payload)
+      } catch {
         queueLead(payload)
-      })
+      }
     }
   } catch { /* noop */ }
 }

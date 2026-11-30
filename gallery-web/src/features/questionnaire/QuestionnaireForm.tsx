@@ -104,6 +104,10 @@ export function QuestionnaireForm({ form, dark }: { form: Form; dark: boolean })
           <TurnstileWidget siteKey={TURNSTILE_SITE_KEY} onToken={form.setTurnstileToken} />
         )}
 
+        {form.submitError && (
+          <p role="alert" className="mt-4 text-center text-[13px] font-medium text-danger">{form.submitError}</p>
+        )}
+
         <button
           type="submit"
           disabled={submitting}
