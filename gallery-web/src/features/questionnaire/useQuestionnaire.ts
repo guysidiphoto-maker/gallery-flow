@@ -24,6 +24,7 @@ export function useQuestionnaire() {
   const [consentTerms, setConsentTerms] = useState(false)
   const [consentComms, setConsentComms] = useState(false)
   const [turnstileToken, setTurnstileToken] = useState('')
+  const [submitError, setSubmitError] = useState<string | null>(null)
 
   const idOrSlug = readIdOrSlug()
 
@@ -62,6 +63,7 @@ export function useQuestionnaire() {
     }
 
     setPhase('submitting')
+    setSubmitError(null)
 
     try {
       const resp = await fetch('/api/submit-questionnaire', {
@@ -78,18 +80,23 @@ export function useQuestionnaire() {
       })
 
       if (!resp.ok) {
+        const code = (await resp.json().catch(() => null))?.error
+        setSubmitError(code === 'turnstile_failed'
+          ? 'האימות נכשל. רעננו את הדף ונסו שוב.'
+          : 'השליחה נכשלה. נסו שוב.')
         setPhase('form')
         return
       }
 
       setPhase('done')
     } catch {
+      setSubmitError('שגיאת רשת. נסו שוב.')
       setPhase('form')
     }
   }
 
   return {
-    phase, config, errors, handleSubmit, setTurnstileToken,
+    phase, config, errors, submitError, handleSubmit, setTurnstileToken,
     name, setName: (v: string) => { setName(v); clearError('_name') },
     phone, setPhone: (v: string) => { setPhone(v); clearError('_phone') },
     email, setEmail: (v: string) => { setEmail(v); clearError('_email') },

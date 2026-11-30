@@ -20,7 +20,8 @@ export function useEventCapture() {
   const [email, setEmail] = useState('')
   const [phoneError, setPhoneError] = useState(false)
   const [nameError, setNameError] = useState(false)
-  const [whatsappSent, setWhatsappSent] = useState(true)
+  const [smsSent, setSmsSent] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
   const [galleryUrl, setGalleryUrl] = useState('')
   const [offline, setOffline] = useState(!navigator.onLine)
   const [turnstileToken, setTurnstileToken] = useState('')
@@ -76,10 +77,12 @@ export function useEventCapture() {
     // Optimistic success: the lead is queued and sent once back online.
     if (!navigator.onLine) {
       queueLead(payload as Record<string, string>)
+      setSmsSent(false)
       setPhase('done')
       return
     }
 
+    setFormError(null)
     try {
       const resp = await fetch('/api/capture-lead', {
         method: 'POST',
@@ -87,26 +90,37 @@ export function useEventCapture() {
         body: JSON.stringify(payload),
         keepalive: true,
       })
+      const data = await resp.json().catch(() => null)
 
-      const data = await resp.json()
-
-      if (!resp.ok && data?.error === 'invalid_phone') {
-        setPhoneError(true)
+      if (!resp.ok) {
+        const code = data?.error
+        if (code === 'invalid_phone') { setPhoneError(true); setPhase('form'); return }
+        if (code === 'missing_name') { setNameError(true); setPhase('form'); return }
+        if (code === 'event_closed' || code === 'event_not_found') { setPhase('error'); return }
+        if (resp.status >= 500) {
+          // Server trouble: keep the lead for a later retry; the link is shown on screen.
+          queueLead(payload as Record<string, string>)
+          setSmsSent(false)
+          setPhase('done')
+          return
+        }
+        setFormError(code === 'turnstile_failed' ? 'האימות נכשל. רעננו את הדף ונסו שוב.' : 'השליחה נכשלה. נסו שוב.')
         setPhase('form')
         return
       }
 
       if (data?.galleryUrl) setGalleryUrl(data.galleryUrl)
-      setWhatsappSent(data?.whatsappSent !== false)
+      setSmsSent(data?.smsSent === true)
       setPhase('done')
     } catch {
       queueLead(payload as Record<string, string>)
+      setSmsSent(false)
       setPhase('done')
     }
   }
 
   return {
-    phase, event, offline, whatsappSent, galleryUrl, handleSubmit, setTurnstileToken,
+    phase, event, offline, smsSent, formError, galleryUrl, handleSubmit, setTurnstileToken,
     name, nameError, setName: (v: string) => { setName(v); setNameError(false) },
     phone, phoneError, setPhone: (v: string) => { setPhone(v); setPhoneError(false) },
     email, setEmail,
