@@ -132,6 +132,10 @@
     {
       "path": "/api/stories/sweep-stale",
       "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/process-cleanup",
+      "schedule": "*/10 * * * *"
     }
   ],
   "functions": {
