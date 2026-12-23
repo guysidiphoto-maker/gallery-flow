@@ -2,7 +2,8 @@ export interface ServerImageRow {
   id: string
   filename: string
   storage_path: string
-  original_path: string | null
+  /** Sent only when the gallery delivers originals. */
+  original_path?: string | null
   thumbnail_path: string | null
   is_top_pick: boolean
   sort_order: number
@@ -20,7 +21,7 @@ export function isServerImageRow(v: unknown): v is ServerImageRow {
     isStr(r.id) &&
     isStr(r.filename) &&
     isStr(r.storage_path) &&
-    isStrOrNull(r.original_path) &&
+    (r.original_path === undefined || isStrOrNull(r.original_path)) &&
     isStrOrNull(r.thumbnail_path) &&
     typeof r.is_top_pick === 'boolean' &&
     typeof r.sort_order === 'number' &&
