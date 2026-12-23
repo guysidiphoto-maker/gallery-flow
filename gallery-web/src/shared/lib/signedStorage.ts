@@ -3,6 +3,7 @@
 // can check the path's gallery scope.
 
 import { storageUrl, supabase } from './supabase'
+import { ensurePublicSession } from './publicSession'
 
 interface CacheEntry { url: string; expiresAt: number }
 
@@ -81,7 +82,14 @@ export async function signedStorageUrl(
   const fetchPromise = (async () => {
     try {
       const token = options.token ?? readSessionToken()
-      const pvt = options.pvt ?? readPublicViewerToken()
+      // The server only signs with the gallery's viewer session; on first load the
+      // page may ask before that session exists, so wait for it (requests are shared).
+      const galleryId = path.split('/')[1] ?? ''
+      let pvt = options.pvt ?? ''
+      if (!pvt && bucket === 'gallery-images' && /^[0-9a-f-]{36}$/i.test(galleryId)) {
+        pvt = (await ensurePublicSession(galleryId)).token ?? ''
+      }
+      if (!pvt) pvt = readPublicViewerToken()
       const unlockToken = options.unlockToken
       // A signed-in owner may sign files of their own galleries without a viewer session.
       const { data: { session } } = await supabase.auth.getSession()
